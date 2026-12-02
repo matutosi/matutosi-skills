@@ -35,6 +35,11 @@
       "name": "video-highlight",
       "source": "./plugins/video-highlight",
       "description": "2〜3分の動画から良い部分を選んで，60 秒・30 秒などの指定の長さに縮める．ffmpeg と faster-whisper で手元だけで処理する．"
+    },
+    {
+      "name": "handwriting-font",
+      "source": "./plugins/handwriting-font",
+      "description": "自分の筆跡から手書きフォント (TTF) を作る．使う文章の資料から書く文字を選び，テンプレートに書いてスキャンした画像から 1 字ずつ切り出して TTF にする．手元だけで処理する．"
     }
   ]
 }

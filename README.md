@@ -19,8 +19,9 @@ Claude Code のプラグインのマーケットプレイスです．
 | | `veg-table-to-csv2` | 組成表を印字のまま読んで転記を固定し，規則で決定の CSV を作り直す．どの規則でどう直したかを列に残す |
 | [graphical-abstract](#graphical-abstract) | `graphical-abstract` | 論文・書籍のグラフィカルアブストラクトを作る (絵は外部の画像生成ツールに回す) |
 | [video-highlight](#video-highlight) | `video-highlight` | 2〜3分の動画から良い部分を選び，60 秒・30 秒などの指定の長さに縮める |
+| [handwriting-font](#handwriting-font) | `handwriting-font` | 自分の筆跡から手書きフォント (TTF) を作る．使う文章の資料から書く文字を選ぶ |
 
-A Claude Code plugin marketplace with skills for Japanese manuscripts (Markdown; proof marks can also be applied to Word files as tracked changes), for the Exif UserComment of JPEG files, for building J-STAGE full-text XML from journal PDFs, for turning vegetation survey sheets into CSV, for composing graphical abstracts of papers and books, and for cutting a short video down to its best parts.
+A Claude Code plugin marketplace with skills for Japanese manuscripts (Markdown; proof marks can also be applied to Word files as tracked changes), for the Exif UserComment of JPEG files, for building J-STAGE full-text XML from journal PDFs, for turning vegetation survey sheets into CSV, for composing graphical abstracts of papers and books, for cutting a short video down to its best parts, and for making a handwriting font from your own writing.
 
 <a id="requirements"></a>
 
@@ -34,6 +35,7 @@ A Claude Code plugin marketplace with skills for Japanese manuscripts (Markdown;
 | vegetation-survey | `veg-sheet-to-csv` は 3.8 以降，`veg-table-to-csv`・`veg-table-to-csv2` は 3.9 以降 | `veg-table-to-csv` は `Pillow`，PDF を読むときは `pymupdf`．種名の照合だけ `openpyxl`，格子の点検と下線の確認 (`check_grid.py`・`marks_grid.py`・`shift_check.py`・`ul_sheet.py`) と傾きの直し (`crop.py --deskew`) だけ `numpy` と `scipy`．`veg-table-to-csv2` の固定と決定 (`freeze.py`・`decide.py`) は標準ライブラリだけ (種名の照合に `openpyxl`)．`veg-sheet-to-csv` は種名の照合 (`openpyxl`) のほかは標準ライブラリだけ (`build_csv.py`・`review.py`) |
 | graphical-abstract | 3.8 以降 | `matplotlib` (`numpy` も入る)．PDF を読むときは `pymupdf`，JPEG の絵を使うときは `Pillow`．`make_prompts.py` は標準ライブラリだけ |
 | video-highlight | 3.9 以降 | `numpy` `Pillow` `faster-whisper`．ほかに `ffmpeg`・`ffprobe` (PATH に置く) |
+| handwriting-font | 3.9 以降 | `reportlab` `opencv-python` `numpy` `pymupdf` `fonttools` `pillow`．ほかに `potrace` (PATH に置く)．仕上げに FontForge (任意) |
 
 <a id="install"></a>
 
@@ -49,6 +51,7 @@ Claude Code で次を実行してください．
 /plugin install vegetation-survey@matutosi-skills
 /plugin install graphical-abstract@matutosi-skills
 /plugin install video-highlight@matutosi-skills
+/plugin install handwriting-font@matutosi-skills
 ```
 
 PowerShell などのターミナルから入れるときは，次のようにします (`/plugin` の代わりに `claude plugin` と書きます)．
@@ -61,6 +64,7 @@ claude plugin install jstage-xml@matutosi-skills
 claude plugin install vegetation-survey@matutosi-skills
 claude plugin install graphical-abstract@matutosi-skills
 claude plugin install video-highlight@matutosi-skills
+claude plugin install handwriting-font@matutosi-skills
 ```
 
 必要なプラグインだけを入れても構いません．
@@ -72,7 +76,7 @@ claude plugin install video-highlight@matutosi-skills
 GitHub の matutosi/matutosi-skills から ja-manuscript のスキルをインストールして
 ```
 
-プラグイン名 (`ja-manuscript`) を `jpg-user-comment`・`jstage-xml`・`vegetation-survey`・`graphical-abstract`・`video-highlight` に替えれば，ほかのプラグインも同じように入れられます．
+プラグイン名 (`ja-manuscript`) を `jpg-user-comment`・`jstage-xml`・`vegetation-survey`・`graphical-abstract`・`video-highlight`・`handwriting-font` に替えれば，ほかのプラグインも同じように入れられます．
 
 <a id="update"></a>
 
@@ -89,6 +93,7 @@ Claude Code で次を実行し，マーケットプレイスの情報を取り�
 /plugin update vegetation-survey@matutosi-skills
 /plugin update graphical-abstract@matutosi-skills
 /plugin update video-highlight@matutosi-skills
+/plugin update handwriting-font@matutosi-skills
 ```
 
 PowerShell などのターミナルから更新するときは，次のようにします．
@@ -101,6 +106,7 @@ claude plugin update jstage-xml@matutosi-skills
 claude plugin update vegetation-survey@matutosi-skills
 claude plugin update graphical-abstract@matutosi-skills
 claude plugin update video-highlight@matutosi-skills
+claude plugin update handwriting-font@matutosi-skills
 ```
 
 入れていないプラグインの行は飛ばしてください．
@@ -134,7 +140,7 @@ Python と追加のパッケージは，Claude Code で使うときと同じも�
 
 | 見込み | スキル | 注意 |
 |---|---|---|
-| そのまま動く | `video-highlight`・`graphical-abstract`・`manuscript-polish`・`rewrite-improve`・`markdown-table-pad`・`sentence-per-line`・`jpg-user-comment`・`build-index`・`veg-sheet-to-csv` | |
+| そのまま動く | `video-highlight`・`handwriting-font`・`graphical-abstract`・`manuscript-polish`・`rewrite-improve`・`markdown-table-pad`・`sentence-per-line`・`jpg-user-comment`・`build-index`・`veg-sheet-to-csv` | |
 | サブエージェントを使う | `polish-loop`・`apply-proof-marks`・`pdf-to-jstage-xml`・`veg-table-to-csv` | サブエージェントや背景で動くエージェントに任せる手順がある．サブエージェントの無いツールでは，1つのエージェントが順に行う (結果は同じで，時間がかかる)．`pdf-to-jstage-xml` の選択肢の画面 (`AskUserQuestion`) は，番号つきの文章で代わりに示す |
 | 別のスキルと並べて置く | `apply-proof-marks` (`polish-loop` を使う)・`veg-table-to-csv2` (`veg-table-to-csv` を使う) | 2つのスキルを同じ置き場に置く |
 
@@ -276,6 +282,20 @@ Compose a graphical abstract for a paper or a book: condense the story without o
 
 Cut a 2-3 minute video down to a target length (e.g. 60 or 30 seconds): ffmpeg and faster-whisper map the silences, scene changes and speech, the AI picks the segments that tell the story, and the script cuts them at nearby silences and joins them. Everything runs locally.
 
+<a id="handwriting-font"></a>
+
+### handwriting-font (手書きフォントを作る)
+
+自分の筆跡から手書きフォント (TTF・OTF) を作るスキル `handwriting-font` です．
+「手書きフォントを作りたい」「自分の字のフォントを作って」のように頼むと使われます．手順は [SKILL.md](plugins/handwriting-font/skills/handwriting-font/SKILL.md) にあります．
+
+- **最初に，何に使うフォントか・使う文章の資料 (テキストやフォルダ)・書く文字の範囲を質問します．** 資料に出る漢字を多い順に先に書くので，常用漢字 2,140 字をすべて書かずに済みます．ひらがな・カタカナ・英数・記号・追加の字・残りの常用漢字は，それぞれ入れる・入れないを選べます．
+- 選んだ文字から，A4 のテンプレート (枠・薄い灰色の見本・位置合わせの印つき，1 ページ 120 字) を作ります．ユーザが印刷して手書きし，スキャンして渡します．
+- スキャンから 1 字ずつ切り出し (確認用の一覧つき)，potrace で輪郭にして TTF にします．FontForge があれば，重なりの除去・点の整理・字間の調整までします．
+- **処理はすべて手元で行い，筆跡を外部へ送りません．** 筆跡の画像は個人情報なので，作業フォルダを Dropbox・GitHub に上げないでください．
+
+Make a handwriting font (TTF/OTF) from your own writing. The skill first asks what the font is for and for sample texts, picks only the characters you need (kanji ranked by frequency in your texts), builds A4 writing templates, and traces the scanned cells with potrace. Everything runs locally.
+
 <a id="examples"></a>
 
 ## サンプル / Examples
@@ -317,6 +337,7 @@ python run_tests.py
 | vegetation-survey (`veg-table-to-csv` の画像の試験) | `Pillow` `pymupdf` | 飛ばす |
 | graphical-abstract | `matplotlib`．PDF の試験は `pymupdf` | 飛ばす |
 | video-highlight | `numpy`．通しの試験は `ffmpeg` (書き起こしは試さないので `faster-whisper` は要らない) | 通しの試験を飛ばす |
+| handwriting-font | 文字表の試験は標準ライブラリだけ．通しの試験は `reportlab` `opencv-python` `pymupdf` `fonttools` `potrace` | 通しの試験を飛ばす |
 
 GitHub では，push のたびに Ubuntu と Windows でテストを回します (`.github/workflows/test.yml`)．
 
