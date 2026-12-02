@@ -25,7 +25,7 @@ def find_jp_font(env="HANDFONT_SAMPLE_FONT"):
     cands = [os.environ.get(env, ""),
              "C:/Windows/Fonts/UDDigiKyokashoN-R.ttc", "C:/Windows/Fonts/yumin.ttf", "C:/Windows/Fonts/msgothic.ttc",
              "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc",
-             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"]
+             "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf", "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"]
     for p in cands:
         if p and os.path.exists(p):
             return p
