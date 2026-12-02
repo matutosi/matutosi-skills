@@ -1,8 +1,11 @@
 """手書きテンプレート (A4 縦．10 列 x 12 行 = 120 字/ページ) を作る．
-- 枠・ガイドは薄い水色 (白黒の 2 値化で消える)．四隅の黒い四角は位置合わせ用．
-- 各枠の上に見本の文字 (UD デジタル教科書体．濃いめの灰色) を印字する (切り出しの対象外)．
-出力: templates/stage{1,2}.pdf, data/layout.json
+python -I make_template.py                 段 1・段 2 (data/stage1.txt・stage2.txt)
+python -I make_template.py --stage extra1  追加の段 (data/extra1.txt．plan_write.py で作る)
+- 枠・ガイドは薄い線 (白黒の 2 値化で消える)．説明は色の名前を使わない (白黒で見る人がいる)．四隅の黒い四角は位置合わせ用．
+- 枠の中に見本の文字 (薄い灰色) を印字する (切り出しで消える)．
+出力: templates/<段>.pdf, data/layout.json (ほかの段はそのまま残す)
 """
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -60,8 +63,8 @@ def build(stage: str, chars: list[str]):
         c.setFillColorRGB(0.2, 0.2, 0.2)
         c.setFont("UD", 10)
         c.drawString(20 * mm, 297 * mm - 13 * mm, f"手書きフォント {stage}  {pi}/{len(pages)} ページ")
-        notes = ("黒の太めのペンで，灰色の見本はなぞらず枠いっぱいに書く (水色の線と灰色は消える)．"
-                 "英字・数字は水色の太い線 (ベースライン) に底をそろえ，大きめに．かな・漢字は枠に収める．四隅の黒い四角は隠さない．")
+        notes = ("黒の太めのペンで，薄い字の見本はなぞらず枠いっぱいに書く (枠・補助線・見本の薄い線は読み取りで消える)．"
+                 "英字・数字は下の太めの線 (ベースライン) に底をそろえ，大きめに．かな・漢字は枠に収める．四隅の黒い四角は隠さない．")
         c.setFont("UD", 7.5)
         line, y = "", 297 - 17.5
         limit = 168 * mm   # 本文の幅．四隅の黒い四角 (x 194 mm から) に掛からない範囲
@@ -108,15 +111,22 @@ def build(stage: str, chars: list[str]):
 
 
 def main():
-    out = {}
-    for stage in ("stage1", "stage2"):
-        chars = (ROOT / "data" / f"{stage}.txt").read_text(encoding="utf-8").split("\n")
-        chars = [ch for ch in chars if ch]
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stage", help="この段だけを作る (data/<段>.txt の字．追加の段は plan_write.py で作る)")
+    ap.add_argument("--chars-file", help="段の字の一覧を別のファイルから読む")
+    a = ap.parse_args()
+    lay_p = ROOT / "data" / "layout.json"
+    out = json.loads(lay_p.read_text(encoding="utf-8")) if lay_p.exists() else {}   # ほかの段 (parts など) は残す
+    for stage in ([a.stage] if a.stage else ["stage1", "stage2"]):
+        src = Path(a.chars_file) if a.chars_file else ROOT / "data" / f"{stage}.txt"
+        if not src.exists():
+            continue
+        chars = [ch for ch in src.read_text(encoding="utf-8").split("\n") if ch]
         if not chars:
             continue   # 段 2 を作らないとき
         out[stage] = build(stage, chars)
         print(stage, len(chars), "字", len(out[stage]["pages"]), "ページ")
-    (ROOT / "data" / "layout.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    lay_p.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
 
 
 main()

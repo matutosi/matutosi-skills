@@ -149,15 +149,19 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "out" / "MyHand.ttf"))
     ap.add_argument("--turd", type=int, default=8)
     ap.add_argument("--alpha", type=float, default=1.0)
+    ap.add_argument("--no-pending", action="store_true", help="評価していない組み立ての字 (out/cells/composed) を入れない")
     a = ap.parse_args()
     layout = json.loads((ROOT / "data" / "layout.json").read_text(encoding="utf-8"))
-    baseline_mm = layout["stage1"]["baseline"]
-    box_h_mm = layout["stage1"]["box"][1]
+    stages = [s for s in layout if s != "parts"]   # 書いた字の段 (layout.json の順)
+    baseline_mm = layout[stages[0]]["baseline"]
+    box_h_mm = layout[stages[0]]["box"][1]
 
+    # 弱い順に重ねる: 組み立てた字 (未評価) → 評価で固定した字 → 書いた字 (後の段が先の段を上書き)
+    order_dirs = ([] if a.no_pending else ["composed"]) + ["approved"] + stages
     cell_files = {}
-    for stage in ("stage1", "stage2"):
+    for stage in order_dirs:
         for f in sorted((ROOT / "out" / "cells" / stage).glob("U+*.bmp")):
-            cell_files[int(f.stem[2:], 16)] = f   # 後の段が先の段を上書き
+            cell_files[int(f.stem[2:], 16)] = f
     glyphs, metrics, cmap = {}, {}, {}
     order = [".notdef", "space", "uni3000"]
     # .notdef: 枠

@@ -91,5 +91,75 @@ class PipelineTest(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+def _have_compose():
+    for m in ("reportlab", "cv2", "pymupdf", "fontTools", "numpy", "PIL"):
+        if importlib.util.find_spec(m) is None:
+            return False
+    return True
+
+
+@unittest.skipUnless(_have_compose(), "reportlab・OpenCV などが無いので組み立ての試験は飛ばす")
+class ComposeTest(unittest.TestCase):
+    """小さな IDS と偽の筆跡で，組み立て → 見比べの画像 → 評価の PDF → 印の読み取り を通す．"""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        d = self.d
+        run("chars.py", d, "--extra-chars", "木口日月林明", "--no-kana", "--no-alnum", "--no-symbols", "--no-stage2")
+        os.makedirs(os.path.join(d, "data", "ext"))
+        with open(os.path.join(d, "data", "ext", "ids.txt"), "w", encoding="utf-8") as f:
+            f.write("# 試験用\nU+6797\t林\t⿰木木\nU+660E\t明\t⿰日月\nU+5446\t呆\t⿱口木\nU+6772\t杲\t⿱日木\nU+6773\t杳\t⿱木日\n")
+        with open(os.path.join(d, "targets.txt"), "w", encoding="utf-8") as f:
+            f.write("呆杲杳\n")
+        for step in (["make_template.py"], ["make_fake.py", "--stage", "stage1", "--pages", "1", "--out", "fake.pdf"],
+                     ["extract_cells.py", "--stage", "stage1", "--scan", "fake.pdf"]):
+            r = run(*step[:1], d, *step[1:])
+            self.assertEqual(r.returncode, 0, step[0] + "\n" + r.stdout + r.stderr)
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_compose_and_review(self):
+        d = self.d
+        r = run("compose.py", d, "--targets", "targets.txt")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        made = os.listdir(os.path.join(d, "out", "cells", "composed"))
+        self.assertTrue(made, r.stdout)
+        r = run("review.py", d, "sheet")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(d, "out", "review", "check_01.png")))
+        r = run("review.py", d, "pdf", "--out", "rv.pdf", "--mark", "ok")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # 最初の枠にペンの印を付けて読む: 印の字は固定，同じページの残りは外す
+        import json
+        import pymupdf
+        with open(os.path.join(d, "rv.json"), encoding="utf-8") as f:
+            cells = json.load(f)["cells"]
+        doc = pymupdf.open(os.path.join(d, "rv.pdf"))
+        x0, y0, x1, y1 = cells[0]["rect"]
+        doc[0].add_ink_annot([[(x0 + 5 + i * (x1 - x0 - 10) / 10, y0 + 5 + i * (y1 - y0 - 10) / 10) for i in range(11)]])
+        doc.saveIncr()
+        doc.close()
+        r = run("review.py", d, "read", "rv.pdf")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.listdir(os.path.join(d, "out", "cells", "approved")), [f"U+{ord(cells[0]['ch']):04X}.bmp"])
+        skip = read(d, "data/compose_skip.txt")
+        self.assertEqual(sorted("".join(skip)), sorted(c["ch"] for c in cells[1:]))
+        # 外した字は組み立て直さず，固定した字も組み立て直さない
+        r = run("compose.py", d, "--targets", "targets.txt")
+        self.assertEqual(os.listdir(os.path.join(d, "out", "cells", "composed")), [])
+
+    def test_template_for_extra_stage_keeps_other_stages(self):
+        d = self.d
+        with open(os.path.join(d, "data", "extra1.txt"), "w", encoding="utf-8") as f:
+            f.write("呆\n杲\n")
+        r = run("make_template.py", d, "--stage", "extra1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        import json
+        with open(os.path.join(d, "data", "layout.json"), encoding="utf-8") as f:
+            lay = json.load(f)
+        self.assertEqual(list(lay), ["stage1", "extra1"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

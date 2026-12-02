@@ -291,10 +291,11 @@ Cut a 2-3 minute video down to a target length (e.g. 60 or 30 seconds): ffmpeg a
 
 - **最初に，何に使うフォントか・使う文章の資料 (テキストやフォルダ)・書く文字の範囲を質問します．** 資料に出る漢字を多い順に先に書くので，常用漢字 2,140 字をすべて書かずに済みます．ひらがな・カタカナ・英数・記号・追加の字・残りの常用漢字は，それぞれ入れる・入れないを選べます．
 - 選んだ文字から，A4 のテンプレート (枠・薄い灰色の見本・位置合わせの印つき，1 ページ 120 字) を作ります．ユーザが印刷して手書きし，スキャンして渡します．
-- スキャンから 1 字ずつ切り出し (確認用の一覧つき)，potrace で輪郭にして TTF にします．FontForge があれば，重なりの除去・点の整理・字間の調整までします．
-- **処理はすべて手元で行い，筆跡を外部へ送りません．** 筆跡の画像は個人情報なので，作業フォルダを Dropbox・GitHub に上げないでください．
+- スキャンから 1 字ずつ切り出し (確認用の一覧つき)，potrace で輪郭にして TTF にします．FontForge があれば，重なりの除去・点の整理・字間の調整までします．テンプレートの PDF にタブレットのペンで直接書いても読めます．
+- **書く字を減らす (0.2.0)**: 書いていない漢字を，書いた字と書いた部品 (偏・冠・囲み) から手本の字の配置で組み立てます．サブエージェントが手本と見比べて崩れた字を外したうえで，ユーザが PDF に印を付けて評価し，使える字は固定，使えない字は手で書く候補に回します．画数の少ない字・よく使う字 (新聞の頻度順) は，追加のテンプレートで手書きします．
+- **処理はすべて手元で行い，筆跡を外部へ送りません．** 部品の分け方 (cjkvi-ids．GPL)・画数 (Unihan)・頻度 (KANJIDIC2．CC BY-SA) は作業フォルダに取ってきて使うだけで，プラグインにもフォントにも含めません． 筆跡の画像は個人情報なので，作業フォルダを Dropbox・GitHub に上げないでください．
 
-Make a handwriting font (TTF/OTF) from your own writing. The skill first asks what the font is for and for sample texts, picks only the characters you need (kanji ranked by frequency in your texts), builds A4 writing templates, and traces the scanned cells with potrace. Everything runs locally.
+Make a handwriting font (TTF/OTF) from your own writing. The skill first asks what the font is for and for sample texts, picks only the characters you need (kanji ranked by frequency in your texts), builds A4 writing templates, and traces the scanned cells with potrace. Since 0.2.0 it can also compose unwritten kanji from your written characters and components, laid out after a reference font; a subagent screens them before you mark the usable ones in a review PDF. Everything runs locally.
 
 <a id="examples"></a>
 
@@ -337,7 +338,7 @@ python run_tests.py
 | vegetation-survey (`veg-table-to-csv` の画像の試験) | `Pillow` `pymupdf` | 飛ばす |
 | graphical-abstract | `matplotlib`．PDF の試験は `pymupdf` | 飛ばす |
 | video-highlight | `numpy`．通しの試験は `ffmpeg` (書き起こしは試さないので `faster-whisper` は要らない) | 通しの試験を飛ばす |
-| handwriting-font | 文字表の試験は標準ライブラリだけ．通しの試験は `reportlab` `opencv-python` `pymupdf` `fonttools` `potrace` | 通しの試験を飛ばす |
+| handwriting-font | 文字表の試験は標準ライブラリだけ．組み立ての試験は `reportlab` `opencv-python` `pymupdf` `fonttools` `pillow`，通しの試験はさらに `potrace` | 組み立て・通しの試験を飛ばす |
 
 GitHub では，push のたびに Ubuntu と Windows でテストを回します (`.github/workflows/test.yml`)．
 

@@ -1,5 +1,6 @@
 """書いたテンプレートのスキャン (PDF か画像フォルダ) から，1 文字ずつの 2 値画像を切り出す．
-python -I extract_cells.py --stage stage1 --scan <scan.pdf | 画像フォルダ> [--dpi 400]
+python -I extract_cells.py --stage stage1 --scan <scan.pdf | 画像フォルダ> [--dpi 400] [--no-align]
+--no-align: テンプレートの PDF にペンで直接書いた (Ink 注釈) とき．スキャンのゆがみが無いので位置合わせをしない．
 出力: out/cells/<stage>/U+XXXX.bmp (黒=インク)，out/qa/<stage>_pNN.png (確認用．切り出し結果の一覧)
 画像フォルダのときはファイル名の昇順がページ順．
 """
@@ -89,6 +90,8 @@ def main():
     ap.add_argument("--scan", required=True)
     ap.add_argument("--dpi", type=int, default=400)
     ap.add_argument("--thresh", type=int, default=135)
+    ap.add_argument("--no-align", action="store_true",
+                    help="位置合わせをしない．テンプレートの PDF にタブレットのペンで直接書いた (Ink 注釈) ときに使う")
     a = ap.parse_args()
     layout_all = json.loads((ROOT / "data" / "layout.json").read_text(encoding="utf-8"))
     layout = layout_all[a.stage]
@@ -104,11 +107,15 @@ def main():
             print("ページが多すぎる:", name)
             break
         page = layout["pages"][pi - 1]
-        try:
-            can = canonical(gray, layout)
-        except RuntimeError as e:
-            print(f"{name}: {e}")
-            continue
+        if a.no_align:
+            # PDF に直接書いたもの (ゆがみが無い)．四隅の印を探すと書いた線を印と取り違えることがあるので探さない
+            can = cv2.resize(gray, (round(210 * k), round(297 * k)), interpolation=cv2.INTER_AREA)
+        else:
+            try:
+                can = canonical(gray, layout)
+            except RuntimeError as e:
+                print(f"{name}: {e}")
+                continue
         norm = flatten(can)
         _, ink = cv2.threshold(norm, a.thresh, 255, cv2.THRESH_BINARY_INV)
         sheet = np.full((layout["rows"] * 130, layout["cols"] * 130), 255, np.uint8)
