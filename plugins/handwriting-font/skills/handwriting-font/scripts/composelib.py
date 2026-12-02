@@ -10,6 +10,10 @@
   墨の切れ目で 2 つに分けた外接矩形に部品を置く．部品の候補は手本の部分との形の近さで選ぶ．
 - 囲み (⿴⿵⿶⿷⿸⿹⿺) は，外側を書いた部品のまま置き，内側を外側の外接矩形から決めた領域に収める．
 - 屋根の形の冠 (宀冖穴雨) は，屋根を横に広げ，下の部分を屋根の内側に少し重ねて置く．
+- ゴミと突き抜けを防ぐ (ユーザの評価で「使える字でも明らかなゴミ・突き抜け・合っていない所は直す」とされた):
+  書いた字から部品を切るときは切り口に接する小さな切れ端を捨て (drop_scraps)，組み立てた字からは浮いた小さな塊を消す
+  (drop_specks)．左右の部品は，旁が偏の中へ食い込んでいれば離す (join)．
+  部品そのものの形 (角が閉じていない・画が足りない) は直せないので，その字は手で書く．
 
 試作で分かったこと (SKILL.md の「組み立て」も見る):
 - 左右に分かれる字 (偏 + 旁) は使える字が多い．上下に重なる字・囲みの字は崩れやすい．
@@ -134,6 +138,75 @@ def split_at(ink, axis):
     return lo + k, float(seg[k])
 
 
+SCRAP_FRAC = 0.08   # 切り口に接する塊が部品の墨のこの割合未満なら，相手の部品の画の切れ端として捨てる
+SPECK = 1.7         # 離れて浮いた塊の面積がこれ (線の太さの 2 乗の倍数) 未満ならゴミ．本来の点 (氵・心) はこの 2 倍以上
+JOIN_MAX = 0.5      # 旁が偏の中へ食い込んでよい行の数 (線の太さの倍数)
+
+
+def drop_scraps(img, axis, pos, touch=4):
+    """切り出した部品から，切り口に接する小さな塊 (相手の部品の画の切れ端．組み立てるとゴミになる) を除く．"""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(img.astype(np.uint8), connectivity=8)
+    total = img.sum()
+    if n <= 2 or total == 0:
+        return img
+    out = img.copy()
+    for i in range(1, n):
+        x, y, w, h, area = st[i]
+        lo, hi = (x, x + w) if axis == "LR" else (y, y + h)
+        if lo <= pos + touch and hi >= pos - touch and area < SCRAP_FRAC * total:
+            out[lab == i] = 0
+    return out
+
+
+def drop_specks(img):
+    """組み立てた字から，離れて浮いた小さな塊 (縮めたときに残った画の先・切れ端) を消す．"""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(img.astype(np.uint8), connectivity=8)
+    out = img.copy()
+    for i in range(1, n):
+        if st[i, 4] < SPECK * PEN * PEN:
+            out[lab == i] = 0
+    return out
+
+
+def shift_x(img, d):
+    out = np.zeros_like(img)
+    if d > 0:
+        out[:, d:] = img[:, :-d]
+    elif d < 0:
+        out[:, :d] = img[:, -d:]
+    else:
+        out[:] = img
+    return out
+
+
+def interleave(Lf, R):
+    """左の部品の右端より，右の部品の左端が線の太さの半分以上左へ入り込んでいる行の数 (食い込みの量)．"""
+    rows = np.nonzero(Lf.any(axis=1) & R.any(axis=1))[0]
+    if len(rows) == 0:
+        return 0
+    W = Lf.shape[1]
+    lmax = W - 1 - np.argmax(Lf[rows, ::-1], axis=1)
+    rmin = np.argmax(R[rows], axis=1)
+    return int((rmin < lmax - PEN / 2).sum())
+
+
+def join(Lf, R, axis="LR"):
+    """2 つの部品を合わせる．左右のとき，旁が偏の中へ食い込んでいれば (突き抜け) 左右へ離し，
+    合わせた外接矩形に収め直す．上下はそのまま重ねる (冠は重ねて置くため)．"""
+    if axis != "LR":
+        return Lf | R
+    lim = JOIN_MAX * PEN
+    if interleave(Lf, R) <= lim:
+        return Lf | R
+    box = bbox(Lf | R)
+    d = 60
+    for k in range(2, 61, 2):
+        if interleave(shift_x(Lf, -(k // 2)), shift_x(R, k - k // 2)) <= lim:
+            d = k
+            break
+    return place(shift_x(Lf, -(d // 2)) | shift_x(R, d - d // 2), box, Lf.shape)
+
+
 def harvest(ids, written):
     """書いた字を切って部品にする．parts[(部品, 位置)] = [(切れ目の墨の量, 画像, 元の字, 比率)] (よい順)．"""
     parts = {}
@@ -162,7 +235,7 @@ def harvest(ids, written):
             keys = (("T", a), ("B", b))
         for (p, comp), img in zip(keys, (pa, pb)):
             if isinstance(comp, str):
-                parts.setdefault((comp, p), []).append((q, img, ch, pos / size))
+                parts.setdefault((comp, p), []).append((q, drop_scraps(img, axis, pos), ch, pos / size))
     for k in parts:
         parts[k].sort(key=lambda x: x[0])
     return parts
@@ -291,7 +364,7 @@ class Composer:
         TA, TB = self.tpart(a, pa), self.tpart(b, pb)
         if TA is not None and TB is not None:
             self.last = f"{idc} {a}(部品) + {b}(部品)"
-            return TA | TB
+            return join(TA, TB, axis)
         if TA is not None or TB is not None:
             T = TA if TA is not None else TB
             x0, y0, x1, y1 = bbox(T)
@@ -312,7 +385,8 @@ class Composer:
                 if X is not None:
                     names = (f"{a}(部品)", X[2]) if TA is not None else (X[2], f"{b}(部品)")
                     self.last = f"{idc} {names[0]} + {names[1]}"
-                    return T | place(X[0], region, self.shape)
+                    P = place(X[0], region, self.shape)
+                    return join(T, P, axis) if TA is not None else join(P, T, axis)
         A = self.get(a, pa, depth)
         B = self.get(b, pb, depth)
         if A is None or B is None:
@@ -326,7 +400,7 @@ class Composer:
             s = H * ratio
             ra, rb = (m, m, W - m, s), (m, s, W - m, H - m)
         self.last = f"{idc} {A[2]} + {B[2]} (比 {ratio:.2f})"
-        return place(A[0], ra, self.shape) | place(B[0], rb, self.shape)
+        return join(place(A[0], ra, self.shape), place(B[0], rb, self.shape), axis)
 
 
 # ---------- 手本の字 ----------
@@ -470,12 +544,12 @@ class RefComposer(Composer):
         if TA is not None and TB is not None:
             if OPT["both"] == 2:
                 self.last = f"{idc} {a}(部品) + {b}(部品) (手本)"
-                return place(TA, ra, self.shape) | place(TB, rb, self.shape)
+                return join(place(TA, ra, self.shape), place(TB, rb, self.shape), axis)
             if OPT["both"] == 1:
                 TB = None
             else:
                 self.last = f"{idc} {a}(部品) + {b}(部品)"
-                return TA | TB
+                return join(TA, TB, axis)
         G = bbox(self.ref.glyph(ch))   # 手本の字全体の外接矩形
 
         def crop(r):
@@ -496,7 +570,7 @@ class RefComposer(Composer):
                 X = self.pick(b, pb, depth, crop(reg))
                 if X is not None:
                     self.last = f"{idc} {a}(部品) + {X[2]} (手本)"
-                    return TA | place(X[0], reg, self.shape)
+                    return join(TA, place(X[0], reg, self.shape), axis)
         if TB is not None:
             x0, y0, x1, y1 = bbox(TB)
             reg = list(G)
@@ -508,13 +582,13 @@ class RefComposer(Composer):
                 X = self.pick(a, pa, depth, crop(reg))
                 if X is not None:
                     self.last = f"{idc} {X[2]} + {b}(部品) (手本)"
-                    return place(X[0], reg, self.shape) | TB
+                    return join(place(X[0], reg, self.shape), TB, axis)
         A = self.pick(a, pa, depth, ia)
         B = self.pick(b, pb, depth, ib)
         if A is None or B is None:
             return None
         self.last = f"{idc} {A[2]} + {B[2]} (手本)"
-        return place(A[0], ra, self.shape) | place(B[0], rb, self.shape)
+        return join(place(A[0], ra, self.shape), place(B[0], rb, self.shape), axis)
 
 
 def setup(use_ref=True):

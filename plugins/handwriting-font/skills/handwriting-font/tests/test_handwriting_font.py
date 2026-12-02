@@ -149,6 +149,38 @@ class ComposeTest(unittest.TestCase):
         r = run("compose.py", d, "--targets", "targets.txt")
         self.assertEqual(os.listdir(os.path.join(d, "out", "cells", "composed")), [])
 
+    def test_scraps_specks_and_join(self):
+        sys.path.insert(0, SCRIPTS)
+        import numpy as np
+        import composelib as L
+        L.PEN = 10
+        # 切り口 (x=50) に接する小さな切れ端は捨て，大きな画は残す
+        img = np.zeros((100, 100), np.uint8)
+        img[10:90, 60:70] = 1
+        img[40:45, 50:55] = 1
+        out = L.drop_scraps(img, "LR", 50)
+        self.assertEqual(out[40:45, 50:55].sum(), 0)
+        self.assertEqual(out[10:90, 60:70].sum(), 800)
+        # 浮いた小さな点は消し，本来の点 (線の太さの 2 乗の数倍) は残す
+        img = np.zeros((100, 100), np.uint8)
+        img[5:9, 5:9] = 1
+        img[50:70, 50:70] = 1
+        out = L.drop_specks(img)
+        self.assertEqual(out[5:9, 5:9].sum(), 0)
+        self.assertEqual(out[50:70, 50:70].sum(), 400)
+        # 旁が偏の中へ食い込んでいれば離す
+        left = np.zeros((100, 120), np.uint8)
+        right = np.zeros((100, 120), np.uint8)
+        left[10:90, 20:30] = 1
+        left[10:90, 50:60] = 1
+        right[30:70, 35:100] = 1
+        self.assertGreater(L.interleave(left, right), L.JOIN_MAX * L.PEN)
+        joined = L.join(left, right)
+        self.assertGreater(joined.sum(), 0)
+        cols = np.nonzero(joined[50])[0]
+        self.assertEqual(L.bbox(joined), L.bbox(left | right))
+        self.assertTrue(len(cols) > 0)
+
     def test_template_for_extra_stage_keeps_other_stages(self):
         d = self.d
         with open(os.path.join(d, "data", "extra1.txt"), "w", encoding="utf-8") as f:

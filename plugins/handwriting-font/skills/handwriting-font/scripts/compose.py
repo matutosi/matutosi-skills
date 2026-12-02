@@ -47,7 +47,7 @@ def main():
         if img is None or img.sum() < 200:
             fail.append(ch)
             continue
-        K.write_bmp(K.cell_path("composed", ch), img)
+        K.write_bmp(K.cell_path("composed", ch), L.drop_specks(img))
         done.append(ch)
     rep = [f"書いた字 {len(written)}・切り出した部品 {len(parts)} 組・書いた部品 {len(tparts)} 個・線の太さ {L.PEN} 画素",
            f"組み立てた {len(done)} 字・できなかった {len(fail)} 字 (対象 {len(targets)} 字．固定 {len(approved)}・外す {len(skip)})",

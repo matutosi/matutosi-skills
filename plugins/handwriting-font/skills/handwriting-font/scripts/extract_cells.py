@@ -45,8 +45,9 @@ def find_marks(gray):
             continue
         x, y, bw_, bh_ = cv2.boundingRect(c)
         asp = bw_ / bh_
-        solidity = a / (bw_ * bh_)
-        if 0.7 < asp < 1.4 and solidity > 0.85:
+        # 輪郭が囲む面積ではなく，外接矩形の中の黒い画素の割合で見る (口・日 のような字を印と取り違えない)
+        fill = float((bw[y:y + bh_, x:x + bw_] > 0).mean())
+        if 0.7 < asp < 1.4 and fill > 0.85:
             cand.append((a, x + bw_ / 2, y + bh_ / 2))
     cand.sort(reverse=True)
     cand = cand[:4]
