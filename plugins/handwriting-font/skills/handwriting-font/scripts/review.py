@@ -4,7 +4,10 @@ python -I review.py pending                         まだ評価していない�
 python -I review.py sheet [--chars-file F]           見比べの画像 out/review/check_NN.png (上: 組み立て，下: 手本) と .txt
 python -I review.py reject --chars "字…"             サブエージェント (やユーザ) が使えないとした字を外す
 python -I review.py pdf --out R.pdf [--chars-file F] ユーザが印を付ける PDF (枠の位置は R.json)
-python -I review.py read R.pdf --mark ok|ng          PDF のペンの印 (Ink 注釈) を読み，固定・外すを反映する
+python -I review.py read R.pdf [--mark both|ok|ng]   PDF のペンの印 (Ink 注釈) を読み，固定・外すを反映する
+
+印の付け方 (pdf の --mark．既定 both): 使える字は ◯ で囲み，使えない字は × を書く．
+丸と × は線の形で見分ける (まっすぐな線が × の画)．印の無い字は決めずに残す．
 
 - 「外す」字は data/compose_skip.txt (以後組み立てない) と data/to_write.txt (手で書く候補) に足す．
 - 「使える」字は out/cells/approved/ に画像を写して固定する (組み立て直しても形が変わらない)．
@@ -102,7 +105,9 @@ def cmd_pdf(a):
     COLS, ROWS = 6, 10
     X0, Y0, CW, CH = 12 * MM, 22 * MM, 31 * MM, 26 * MM
     font = K.find_jp_font()
-    how = "使える字の枠に，ペンで ◯ を書く" if a.mark == "ok" else "使えない字の枠に，ペンで × か斜線を書く"
+    how = {"both": "使える字は ◯ で囲み，使えない字は × を書く",
+           "ok": "使える字の枠に，ペンで ◯ を書く",
+           "ng": "使えない字の枠に，ペンで × か斜線を書く"}[a.mark]
     doc = pymupdf.open()
     cells, per = [], COLS * ROWS
     for pi in range(0, len(chars), per):
@@ -127,20 +132,49 @@ def cmd_pdf(a):
     print(f"{a.out} {len(chars)} 字 {doc.page_count} ページ (印: {how})")
 
 
+STRAIGHT = 0.8   # 始点と終点の距離 / 線の長さ がこれを超える線は × の 1 画 (まっすぐ)．丸や丸に書き足した弧は下回る
+
+
+def stroke_kind(pts):
+    """ペンの 1 画が × の 1 画 (まっすぐな線) か，丸 (曲がった線) か．
+    始点と終点の近さでは見分けられない (一筆の × は端が近く，端の開いた丸は遠い) ので，まっすぐさで見る．"""
+    import math
+    length = sum(math.dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
+    return "x" if math.dist(pts[0], pts[-1]) / max(length, 1e-6) > STRAIGHT else "o"
+
+
 def marked(pdf, cells):
-    """ペンの印 (Ink 注釈) の点の半分以上が入った枠の字と，印が 1 つも無いページの番号を返す．"""
+    """枠ごとの印の種類と，印が 1 つも無いページの番号を返す．
+    印 = 点の半分以上が枠に入ったペンの線 (Ink 注釈)．返す辞書は {字: {"o": 丸の数, "x": まっすぐな線の数}} (印のある字だけ)．"""
     import pymupdf
     doc = pymupdf.open(pdf)
-    out = []
+    out = {}
     for c in cells:
         page = doc[c["page"] - 1]
         r = pymupdf.Rect(c["rect"])
         for an in page.annots(types=[pymupdf.PDF_ANNOT_INK]):
-            if any(sum(1 for p in stroke if pymupdf.Point(p) in r) >= max(2, len(stroke) // 2) for stroke in (an.vertices or [])):
-                out.append(c["ch"])
-                break
+            for stroke in an.vertices or []:
+                pts = [tuple(p) for p in stroke]
+                if len(pts) < 2 or sum(1 for p in pts if pymupdf.Point(p) in r) < max(2, len(pts) // 2):
+                    continue
+                k = out.setdefault(c["ch"], {"o": 0, "x": 0})
+                k[stroke_kind(pts)] += 1
     blank = {i + 1 for i, page in enumerate(doc) if not list(page.annots(types=[pymupdf.PDF_ANNOT_INK]))}
     return out, blank
+
+
+def judge(marks, mark):
+    """印から 使える (ok)・使えない (ng)・決めない (None) を返す．
+    both: 丸は使える，× (まっすぐな線) は使えない，印なしは決めない．
+    ok: 丸は使える，× と印なしは使えない．ng: 印 (形を問わない) は使えない，印なしは使える．"""
+    o, x = (marks or {}).get("o", 0), (marks or {}).get("x", 0)
+    if mark == "ng":
+        return "ng" if (o or x) else "ok"
+    if x:
+        return "ng"
+    if o:
+        return "ok"
+    return None if mark == "both" else "ng"
 
 
 def cmd_read(a):
@@ -148,13 +182,15 @@ def cmd_read(a):
     cells = meta["cells"]
     mark = a.mark or meta.get("mark", "ng")
     hit, blank = marked(a.pdf, cells)
-    hit = set(hit)
     if blank:   # 印の無いページはまだ見ていないとみなす (使える字に印を付ける方式で，全部を使えないにしないため)
         print(f"印の無いページ {sorted(blank)} は評価していないものとして飛ばす")
         cells = [c for c in cells if c["page"] not in blank]
     allc = [c["ch"] for c in cells]
-    ok = [c for c in allc if (c in hit) == (mark == "ok")]
-    ng = [c for c in allc if c not in ok]
+    res = {c: judge(hit.get(c), mark) for c in allc}
+    ok = [c for c in allc if res[c] == "ok"]
+    ng = [c for c in allc if res[c] == "ng"]
+    undecided = [c for c in allc if res[c] is None]
+    both_marks = [c for c in allc if hit.get(c, {}).get("o") and hit.get(c, {}).get("x")]
     ev = K.DATA / "eval"
     ev.mkdir(parents=True, exist_ok=True)
     stem = Path(a.pdf).stem
@@ -162,9 +198,14 @@ def cmd_read(a):
     (ev / f"{stem}_ng.txt").write_text("".join(ng) + "\n", encoding="utf-8")
     n_app = approve(ok)
     reject(ng)
-    print(f"枠 {len(allc)}・印 {len(hit)} (印の意味: {'使える' if mark == 'ok' else '使えない'})")
-    print(f"使える {len(ok)} 字 → 固定 {n_app} 字 (out/cells/approved)")
+    meaning = {"both": "丸は使える・× は使えない", "ok": "印は使える", "ng": "印は使えない"}[mark]
+    print(f"枠 {len(allc)}・印のある字 {len(hit)} ({meaning})")
+    print(f"使える {len(ok)} 字 → 固定 {n_app} 字 (out/cells/approved): {''.join(ok)}")
     print(f"使えない {len(ng)} 字 → data/compose_skip.txt と data/to_write.txt へ: {''.join(ng)}")
+    if undecided:
+        print(f"印の無い字 {len(undecided)} 字は決めずに残した: {''.join(undecided)}")
+    if both_marks:
+        print(f"丸と × の両方がある字 (使えないとした．PDF で確かめる): {''.join(both_marks)}")
 
 
 def main():
@@ -178,10 +219,11 @@ def main():
     s = sub.add_parser("pdf")
     s.add_argument("--out", required=True)
     s.add_argument("--chars-file")
-    s.add_argument("--mark", choices=["ok", "ng"], default="ok", help="ok: 使える字に印，ng: 使えない字に印")
+    s.add_argument("--mark", choices=["both", "ok", "ng"], default="both",
+                   help="both: 使える字に ◯・使えない字に × (既定)，ok: 使える字だけに ◯，ng: 使えない字だけに ×")
     s = sub.add_parser("read")
     s.add_argument("pdf")
-    s.add_argument("--mark", choices=["ok", "ng"], help="省略すると PDF を作ったときの指定")
+    s.add_argument("--mark", choices=["both", "ok", "ng"], help="省略すると PDF を作ったときの指定")
     a = ap.parse_args()
     {"pending": cmd_pending, "sheet": cmd_sheet, "reject": cmd_reject, "pdf": cmd_pdf, "read": cmd_read}[a.cmd](a)
 

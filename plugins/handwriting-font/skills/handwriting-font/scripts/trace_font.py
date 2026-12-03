@@ -152,7 +152,7 @@ def main():
     ap.add_argument("--no-pending", action="store_true", help="評価していない組み立ての字 (out/cells/composed) を入れない")
     a = ap.parse_args()
     layout = json.loads((ROOT / "data" / "layout.json").read_text(encoding="utf-8"))
-    stages = [s for s in layout if s != "parts"]   # 書いた字の段 (layout.json の順)
+    stages = [s for s in layout if not s.startswith("parts")]   # 書いた字の段 (layout.json の順．部品の段 parts* を除く)
     baseline_mm = layout[stages[0]]["baseline"]
     box_h_mm = layout[stages[0]]["box"][1]
 

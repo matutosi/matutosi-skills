@@ -36,9 +36,14 @@ def layout():
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
+def is_parts_stage(stage):
+    """部品の段 (parts・parts2 など．書いた字ではない)．"""
+    return stage.startswith("parts")
+
+
 def written_stages():
-    """書いた字の段 (layout.json の順．parts を除く)．"""
-    return [s for s in layout() if s != "parts"]
+    """書いた字の段 (layout.json の順．部品の段を除く)．"""
+    return [s for s in layout() if not is_parts_stage(s)]
 
 
 def cell_path(stage, ch):

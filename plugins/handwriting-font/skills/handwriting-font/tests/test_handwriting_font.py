@@ -90,6 +90,33 @@ class PipelineTest(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+    def test_ingest_in_one_command(self):
+        """ingest.py: scans/ へ写す → 切り出し → TTF → 状態の集計．--move で元を消し，--skip-unwritten で書かなかった字を不要に．"""
+        d = tempfile.mkdtemp()
+        try:
+            run("chars.py", d, "--extra-chars", "山", "--no-stage2")
+            run("make_template.py", d)
+            r = run("make_fake.py", d, "--stage", "stage1", "--pages", "1", "--out", "fake.pdf")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r = run("ingest.py", d, "--stage", "stage1", "--scan", "fake.pdf", "--move", "--skip-unwritten", "--no-polish", "--name", "T")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue(os.path.exists(os.path.join(d, "scans", "stage1.pdf")))
+            self.assertFalse(os.path.exists(os.path.join(d, "fake.pdf")))
+            self.assertTrue(os.path.getsize(os.path.join(d, "out", "T.ttf")) > 1000)
+            self.assertIn("フォントに入る字", r.stdout)
+            # 偽の筆跡は 1 ページ目だけなので，2 ページ目以降の字は書かなかった字として不要になる
+            skip = "".join(read(d, "data/skip.txt"))
+            s1 = read(d, "data/stage1.txt")
+            self.assertTrue(skip and set(skip) <= set(s1), skip)
+            r = run("status.py", d, "--chars", s1[0] + skip[0])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = r.stdout.strip().split("\n")
+            self.assertIn("書いた字 (stage1)", lines[0])
+            self.assertIn("不要", lines[1])
+            self.assertIn("未記入", lines[1])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 
 def _have_compose():
     for m in ("reportlab", "cv2", "pymupdf", "fontTools", "numpy", "PIL"):
@@ -128,26 +155,49 @@ class ComposeTest(unittest.TestCase):
         r = run("review.py", d, "sheet")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(os.path.join(d, "out", "review", "check_01.png")))
-        r = run("review.py", d, "pdf", "--out", "rv.pdf", "--mark", "ok")
+        r = run("review.py", d, "pdf", "--out", "rv.pdf")   # 既定は both (使える字に ◯・使えない字に ×)
         self.assertEqual(r.returncode, 0, r.stderr)
-        # 最初の枠にペンの印を付けて読む: 印の字は固定，同じページの残りは外す
         import json
+        import math
         import pymupdf
         with open(os.path.join(d, "rv.json"), encoding="utf-8") as f:
             cells = json.load(f)["cells"]
+        self.assertGreaterEqual(len(cells), 2, r.stdout)
         doc = pymupdf.open(os.path.join(d, "rv.pdf"))
+        # 1 つ目の枠に丸 (端が少し開いた丸)，2 つ目の枠に一筆ずつの × を書く．3 つ目以降は印なし
         x0, y0, x1, y1 = cells[0]["rect"]
-        doc[0].add_ink_annot([[(x0 + 5 + i * (x1 - x0 - 10) / 10, y0 + 5 + i * (y1 - y0 - 10) / 10) for i in range(11)]])
+        cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, min(x1 - x0, y1 - y0) / 2 - 4
+        doc[0].add_ink_annot([[(cx + rr * math.cos(t / 20 * 5.8), cy + rr * math.sin(t / 20 * 5.8)) for t in range(21)]])
+        x0, y0, x1, y1 = cells[1]["rect"]
+        doc[0].add_ink_annot([[(x0 + 5 + i * (x1 - x0 - 10) / 10, y0 + 5 + i * (y1 - y0 - 10) / 10) for i in range(11)],
+                              [(x1 - 5 - i * (x1 - x0 - 10) / 10, y0 + 5 + i * (y1 - y0 - 10) / 10) for i in range(11)]])
         doc.saveIncr()
         doc.close()
         r = run("review.py", d, "read", "rv.pdf")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(os.listdir(os.path.join(d, "out", "cells", "approved")), [f"U+{ord(cells[0]['ch']):04X}.bmp"])
-        skip = read(d, "data/compose_skip.txt")
-        self.assertEqual(sorted("".join(skip)), sorted(c["ch"] for c in cells[1:]))
-        # 外した字は組み立て直さず，固定した字も組み立て直さない
+        self.assertEqual(read(d, "data/compose_skip.txt"), [cells[1]["ch"]])
+        # 外した字は組み立て直さず，固定した字も組み立て直さない．印の無い字は決めずに残るので組み立て直す
         r = run("compose.py", d, "--targets", "targets.txt")
-        self.assertEqual(os.listdir(os.path.join(d, "out", "cells", "composed")), [])
+        self.assertEqual(sorted(os.listdir(os.path.join(d, "out", "cells", "composed"))),
+                         sorted(f"U+{ord(c['ch']):04X}.bmp" for c in cells[2:]))
+
+    def test_mark_kinds(self):
+        sys.path.insert(0, SCRIPTS)
+        import review as R
+        # 一筆の × (端が近い) は × の画が混じるので使えない．端の開いた丸と，丸に書き足した弧は丸
+        line = [(0, 0), (5, 5), (10, 10)]
+        self.assertEqual(R.stroke_kind(line), "x")
+        import math
+        arc = [(math.cos(t / 10 * 5.0), math.sin(t / 10 * 5.0)) for t in range(11)]
+        self.assertEqual(R.stroke_kind(arc), "o")
+        self.assertEqual(R.judge({"o": 1, "x": 0}, "both"), "ok")
+        self.assertEqual(R.judge({"o": 1, "x": 2}, "both"), "ng")
+        self.assertIsNone(R.judge(None, "both"))
+        self.assertEqual(R.judge({"o": 0, "x": 2}, "ok"), "ng")   # ok の方式でも × は使えない
+        self.assertEqual(R.judge(None, "ok"), "ng")
+        self.assertEqual(R.judge({"o": 1, "x": 0}, "ng"), "ng")
+        self.assertEqual(R.judge(None, "ng"), "ok")
 
     def test_scraps_specks_and_join(self):
         sys.path.insert(0, SCRIPTS)
@@ -180,6 +230,43 @@ class ComposeTest(unittest.TestCase):
         cols = np.nonzero(joined[50])[0]
         self.assertEqual(L.bbox(joined), L.bbox(left | right))
         self.assertTrue(len(cols) > 0)
+
+    def test_extract_from_pen_strokes(self):
+        """テンプレートの PDF にペンで書いた線 (Ink 注釈) から切り出す: 色を問わず，枠の外へ出た線も欠けない．"""
+        import json
+        import pymupdf
+        d = self.d
+        with open(os.path.join(d, "data", "layout.json"), encoding="utf-8") as f:
+            lay = json.load(f)["stage1"]
+        bw, bh = lay["box"]
+        cell = lay["pages"][0]["cells"][0]
+        MM = 72 / 25.4
+        x0, x1 = cell["x"] * MM, (cell["x"] + bw) * MM
+        ytop, ybot = (297 - cell["y_bottom"] - bh) * MM, (297 - cell["y_bottom"]) * MM
+        doc = pymupdf.open(os.path.join(d, "templates", "stage1.pdf"))
+        ym = (ytop + ybot) / 2
+        # 横画は枠の右へ 3 mm はみ出す (点の半分以上は枠の中)．縦画は枠の中．緑の線
+        an = doc[0].add_ink_annot([[(x0 + 3 * MM, ym), (x1 + 3 * MM, ym)], [((x0 + x1) / 2, ytop + 3 * MM), ((x0 + x1) / 2, ybot - 3 * MM)]])
+        an.set_colors(stroke=(0, 0.7, 0.2))
+        an.set_border(width=2)
+        an.update()
+        doc.save(os.path.join(d, "pen.pdf"))
+        doc.close()
+        shutil.rmtree(os.path.join(d, "out", "cells", "stage1"))   # setUp で偽の筆跡から切り出した字を消す
+        r = run("extract_cells.py", d, "--stage", "stage1", "--scan", "pen.pdf")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ペンの線のデータから", r.stdout)
+        self.assertIn("縮めた字 1", r.stdout)
+        sys.path.insert(0, SCRIPTS)
+        import cv2
+        import numpy as np
+        p = os.path.join(d, "out", "cells", "stage1", f"U+{ord(cell['ch']):04X}.bmp")
+        ink = cv2.imdecode(np.fromfile(p, np.uint8), 0) < 128
+        self.assertEqual(sorted(os.listdir(os.path.join(d, "out", "cells", "stage1"))), [os.path.basename(p)])
+        # 縮めたので，線は切り出しの端の列 (右の余白 4 px の内側) に届かない = 切れていない
+        self.assertFalse(ink[:, -5:].any())
+        self.assertTrue(ink[:, -12:-5].any())   # 横画は右端近くまで伸びている (縮めすぎていない)
+        self.assertTrue(ink.any())
 
     def test_template_for_extra_stage_keeps_other_stages(self):
         d = self.d
