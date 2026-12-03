@@ -1,6 +1,6 @@
 {
   "name": "handwriting-font",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "自分の筆跡から手書きフォント (TTF・OTF) を作る．作りたい内容に合わせて書く文字を選び (資料に出る漢字を多い順に先に書く)，A4 のテンプレートに書いてスキャンした画像から 1 字ずつ切り出し，potrace で輪郭にして TTF にする．書いていない漢字は書いた字と部品から組み立て，サブエージェントとユーザの評価を経て使う．処理は手元だけで行う．",
   "author": { "name": "Toshikazu Matsumura" },
   "license": "MIT",

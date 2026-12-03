@@ -1,6 +1,8 @@
 """書いたテンプレートのスキャン (PDF か画像フォルダ) から，1 文字ずつの 2 値画像を切り出す．
-python -I extract_cells.py --stage stage1 --scan <scan.pdf | 画像フォルダ> [--dpi 400] [--no-align]
---no-align: テンプレートの PDF にペンで直接書いた (Ink 注釈) とき．スキャンのゆがみが無いので位置合わせをしない．
+python -I extract_cells.py --stage stage1 --scan <scan.pdf | 画像フォルダ> [--dpi 400] [--no-align] [--raster]
+- テンプレートの PDF にタブレットのペンで直接書いた (Ink 注釈がある) ときは，自動で線のデータから描く．
+  線の色を問わず，枠の外へ出た線の先も欠けない (はみ出す字は枠に収まるだけ縮める)．--raster で画像からの切り出しに戻す．
+--no-align: 画像から切り出すとき，四隅の印で位置を合わせない (ゆがみの無い PDF)．
 出力: out/cells/<stage>/U+XXXX.bmp (黒=インク)，out/qa/<stage>_pNN.png (確認用．切り出し結果の一覧)
 画像フォルダのときはファイル名の昇順がページ順．
 """
@@ -85,6 +87,68 @@ def flatten(gray):
     return norm
 
 
+def ink_strokes(page):
+    """PDF のページのペンの線 (Ink 注釈)．[(点の配列 (pt), 線の太さ (pt)), ...]．"""
+    out = []
+    for an in page.annots(types=[pymupdf.PDF_ANNOT_INK]):
+        w = (an.border or {}).get("width") or 1.0
+        if w <= 0:
+            w = 1.0
+        for s in an.vertices or []:
+            if len(s) >= 1:
+                out.append((np.array([[float(p[0]), float(p[1])] for p in s]), float(w)))
+    return out
+
+
+def has_ink(scan: Path):
+    if scan.is_dir() or scan.suffix.lower() != ".pdf":
+        return False
+    return any(True for page in pymupdf.open(str(scan)) for _ in page.annots(types=[pymupdf.PDF_ANNOT_INK]))
+
+
+PT_MM = 25.4 / 72
+
+
+def assign_strokes(strokes, boxes):
+    """1 本の線を，点がいちばん多く入った枠 (半分以上が入ったときだけ) に割り当てる．枠どうしが接していても二重にしない．
+    返り値: 枠の番号ごとの [(点の配列 (mm), 線の太さ (mm)), ...]．"""
+    out = {i: [] for i in range(len(boxes))}
+    for pts, w in strokes:
+        mm = pts * PT_MM
+        best, best_n = None, 0
+        for i, (x0, y0, x1, y1) in enumerate(boxes):
+            n = int(((mm[:, 0] >= x0) & (mm[:, 0] <= x1) & (mm[:, 1] >= y0) & (mm[:, 1] <= y1)).sum())
+            if n > best_n:
+                best, best_n = i, n
+        if best is not None and best_n * 2 >= len(mm):
+            out[best].append((mm, w * PT_MM))
+    return out
+
+
+def vector_cell(mine, box_mm, k):
+    """枠 (x0, y0, x1, y1．mm，左上原点．内側の余白を除いた範囲) の字を，その枠に割り当てた線 (mm) から描く．
+    枠の外へ出た部分も切らずに描き，はみ出すときは枠の中心に向けて収まるだけ縮める (縮めた割合を返す)．"""
+    x0, y0, x1, y1 = box_mm
+    W, H = round((x1 - x0) * k), round((y1 - y0) * k)
+    img = np.zeros((H, W), np.uint8)
+    if not mine:
+        return img, 1.0, 0
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    scale = 1.0
+    for mm, w in mine:   # 線の太さの半分と 0.2 mm の余裕も含めて枠に収める (端に接すると切れた線と見分けられない)
+        dx = np.abs(mm[:, 0] - cx).max() + w / 2 + 0.2
+        dy = np.abs(mm[:, 1] - cy).max() + w / 2 + 0.2
+        scale = min(scale, (x1 - x0) / 2 / max(dx, 1e-6), (y1 - y0) / 2 / max(dy, 1e-6))
+    for mm, w in mine:
+        q = np.stack([(cx + (mm[:, 0] - cx) * scale - x0) * k, (cy + (mm[:, 1] - cy) * scale - y0) * k], axis=1)
+        th = max(1, round(w * scale * k))
+        if len(q) == 1:
+            cv2.circle(img, tuple(np.round(q[0]).astype(int)), max(1, th // 2), 255, -1, lineType=cv2.LINE_AA)
+        else:
+            cv2.polylines(img, [np.round(q * 4).astype(np.int32)], False, 255, thickness=th, lineType=cv2.LINE_AA, shift=2)
+    return np.where(img >= 128, 255, 0).astype(np.uint8), scale, len(mine)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", required=True)
@@ -93,7 +157,11 @@ def main():
     ap.add_argument("--thresh", type=int, default=135)
     ap.add_argument("--no-align", action="store_true",
                     help="位置合わせをしない．テンプレートの PDF にタブレットのペンで直接書いた (Ink 注釈) ときに使う")
+    ap.add_argument("--raster", action="store_true",
+                    help="ペンの線 (Ink 注釈) のある PDF でも，線のデータではなく画像にしてから切り出す")
     a = ap.parse_args()
+    if not a.raster and has_ink(Path(a.scan)):
+        return main_vector(a)
     layout_all = json.loads((ROOT / "data" / "layout.json").read_text(encoding="utf-8"))
     layout = layout_all[a.stage]
     out_cells = ROOT / "out" / "cells" / a.stage
@@ -149,4 +217,51 @@ def main():
         print("未記入:", "".join(empty[:200]))
 
 
-main()
+def save_cell(out_cells, ch, clean):
+    # インクを黒，背景を白にして BMP で保存 (potrace 用．4 ピクセルの余白付き)
+    img = cv2.copyMakeBorder(255 - clean, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+    cv2.imencode(".bmp", img)[1].tofile(str(out_cells / f"U+{ord(ch):04X}.bmp"))
+
+
+def main_vector(a):
+    """テンプレートの PDF にペンで直接書いたもの: 線のデータ (Ink 注釈) から 1 字ずつ描く．
+    線の色を問わず，枠の外へ出た線の先も欠けない．位置合わせは要らない．"""
+    layout = json.loads((ROOT / "data" / "layout.json").read_text(encoding="utf-8"))[a.stage]
+    out_cells = ROOT / "out" / "cells" / a.stage
+    out_qa = ROOT / "out" / "qa"
+    out_cells.mkdir(parents=True, exist_ok=True)
+    out_qa.mkdir(parents=True, exist_ok=True)
+    k = K_DPI / 25.4
+    bw_mm, bh_mm = layout["box"]
+    doc = pymupdf.open(a.scan)
+    written, empty, shrunk = 0, [], []
+    for pi, page in enumerate(doc, 1):
+        if pi > len(layout["pages"]):
+            print("ページが多すぎる:", pi)
+            break
+        cells = layout["pages"][pi - 1]["cells"]
+        boxes = [(c["x"] + INSET_MM, 297 - c["y_bottom"] - bh_mm + INSET_MM,
+                  c["x"] + bw_mm - INSET_MM, 297 - c["y_bottom"] - INSET_MM) for c in cells]
+        assigned = assign_strokes(ink_strokes(page), boxes)
+        sheet = np.full((layout["rows"] * 130, layout["cols"] * 130), 255, np.uint8)
+        for ci, (cell, box) in enumerate(zip(cells, boxes)):
+            clean, scale, n = vector_cell(assigned[ci], box, k)
+            r, c = cell["row"], cell["col"]
+            sheet[r * 130 + 8:r * 130 + 122, c * 130 + 5:c * 130 + 125] = cv2.resize(255 - clean, (120, 114), interpolation=cv2.INTER_AREA)
+            if int((clean > 0).sum()) < INK_MIN_PIXELS:
+                empty.append(cell["ch"])
+                continue
+            if scale < 0.999:
+                shrunk.append(f"{cell['ch']}{scale:.0%}")
+            save_cell(out_cells, cell["ch"], clean)
+            written += 1
+        cv2.imencode(".png", sheet)[1].tofile(str(out_qa / f"{a.stage}_p{pi:02d}.png"))
+    print(f"書き出し {written} 字 (ペンの線のデータから)．未記入の文字 {len(empty)} 字")
+    if shrunk:
+        print(f"枠からはみ出したので縮めた字 {len(shrunk)}: {' '.join(shrunk)}")
+    if empty:
+        print("未記入:", "".join(empty[:200]))
+
+
+if __name__ == "__main__":
+    main()

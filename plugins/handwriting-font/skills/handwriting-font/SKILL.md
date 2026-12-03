@@ -61,17 +61,32 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/make_template.py
 5. **真上から，影を出さずにスキャン**し，ページ順の 1 つの PDF か，ページ順に名前を付けた画像にして `scans/` に入れる．
 **ここで一度止め，スキャンを待つ** (質問で終わらず「待っている」と伝える)．
 
-## 4. 切り出して TTF にする
+## 4. 取り込んで TTF にする
+
+**書いた段は `ingest.py` 1 本で取り込む** (どの段も同じ．届いたファイルのパスを渡す)．
 
 ```
-python -I ${CLAUDE_SKILL_DIR}/scripts/extract_cells.py --stage stage1 --scan scans/stage1.pdf   # 画像フォルダでもよい
-python -I ${CLAUDE_SKILL_DIR}/scripts/trace_font.py [--name MyHand]
+python -I ${CLAUDE_SKILL_DIR}/scripts/ingest.py --stage stage1 --scan <届いた PDF か画像フォルダ> [--name MyHand] [--move] [--skip-unwritten]
 ```
 
+- 行うこと: `scans/<段>.pdf` へ写す → 切り出し (`extract_cells.py`) → 組み立て直し (`compose.py`．部品のデータがあるとき) →
+  TTF (`trace_font.py`) → 仕上げ (`polish_font.py --tight`．FontForge があるとき) → 字ごとの状態の集計 (`status.py --summary`)．
+- `--move`: 写したあと元のファイルを消す (受け渡しの置き場を片づける)．
+- `--skip-unwritten`: その段で書かなかった字を不要 (`data/skip.txt`) にする．**ユーザが「書かなかった字は要らない」と言ったときに付ける**．
+- **テンプレートの PDF にタブレットのペンで直接書いた** (Ink 注釈がある) ときは，自動で**線のデータから**切り出す．
+  線の色を問わず，位置合わせも要らない．枠の外へ出た線の先も欠けず，はみ出す字は枠に収まるだけ縮める (縮めた字と割合が出る)．
 - `out/qa/<stage>_pNN.png` に切り出しの一覧ができる．**ユーザと見て，はみ出し・欠けた字・位置ずれを確かめる** (直すのは書き直しか，その枠だけ別の紙)．
-- 書いていない字は「未記入」として一覧に出て，フォントには入らない．
-- 段 2 を書いたら `--stage stage2` も同じように切り出し，もう一度 `trace_font.py` を回す (後の段が先の段を上書きする)．
-- 出力は `out/MyHand.ttf`．
+- 書いていない字は「未記入」として一覧に出て，フォントには入らない．後の段が先の段を上書きする．
+- 出力は `out/MyHand.ttf` (仕上げると `out/MyHand_ff.ttf`・`.otf`)．
+- 1 つずつ回すときは `extract_cells.py --stage <段> --scan <ファイル>` → `trace_font.py [--name MyHand]`．
+
+**字ごとの状態**は `status.py` で見る (フォントに入る形と，外した・書く候補・不要・未記入の印)．場当たりのスクリプトで調べない．
+
+```
+python -I ${CLAUDE_SKILL_DIR}/scripts/status.py --summary        # 状態ごとの字数
+python -I ${CLAUDE_SKILL_DIR}/scripts/status.py --chars "字…"    # 字ごとの状態 (どの段の字か・固定か・未評価か)
+python -I ${CLAUDE_SKILL_DIR}/scripts/status.py --list 書く候補   # その状態の字
+```
 
 ## 5. 仕上げ (任意) と確認
 
@@ -112,8 +127,8 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/compose.py               # out/cells/compo
 ```
 python -I ${CLAUDE_SKILL_DIR}/scripts/review.py sheet                   # out/review/check_NN.png (上: 組み立て，下: 手本) と .txt
 python -I ${CLAUDE_SKILL_DIR}/scripts/review.py reject --chars "字…"     # サブエージェントが NG とした字を外す
-python -I ${CLAUDE_SKILL_DIR}/scripts/review.py pdf --out review.pdf    # 残りをユーザが印を付ける PDF に
-python -I ${CLAUDE_SKILL_DIR}/scripts/review.py read review.pdf         # 印を読む: 使える字は固定，使えない字は外す
+python -I ${CLAUDE_SKILL_DIR}/scripts/review.py pdf --out review.pdf    # 残りをユーザが印を付ける PDF に (使える字に ◯・使えない字に ×)
+python -I ${CLAUDE_SKILL_DIR}/scripts/review.py read review.pdf         # 印を読む: ◯ は固定，× は外す，印なしは決めずに残す
 ```
 
 1. サブエージェント (general-purpose) に `check_NN.png` を **1 枚ずつ順に**見せ，`NG:` と `OK:` の一覧を返させる．
@@ -122,8 +137,12 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/review.py read review.pdf         # 印を
    あわせて，**ゴミ (浮いた切れ端・点)・突き抜け (画が止まるべき画を越える．旁が偏へ食い込む)・離れ (接するべき画が離れる)** を，
    字と場所で挙げさせる．`compose.py` はゴミと左右の食い込みを自動で除くが，残ったものは手で書く字に回す．
 2. NG を `reject` で外し，OK だけを `pdf` にしてユーザに渡す．印の付け方を必ず伝える:
-   `--mark ok` (既定) は**使える字に ◯**，`--mark ng` は**使えない字に × か斜線**．PDF にペンで書いて上書き保存してもらう．
-3. `read` で読む．**印が 1 つも無いページは「まだ見ていない」として飛ばす**．
+   既定 (`--mark both`) は**使える字を ◯ で囲み，使えない字に × を書く**．PDF の見出しにも書かれる．PDF にペンで書いて上書き保存してもらう．
+   **評価のたびに印の付け方を変えない** (丸の意味を取り違えると，使える字を外し，使えない字を固定してしまう)．
+   `--mark ok` (使える字だけに ◯．印なしは使えない)・`--mark ng` (使えない字だけに ×．印なしは使える) も選べる．
+3. `read` で読む．**丸と × は線の形で見分ける** (まっすぐな線が × の画．端の開いた丸や，丸に書き足した弧も丸)．
+   × は `--mark ok` でも使えないとする．丸と × の両方がある字は使えないとし，報告に出るので PDF で確かめる．
+   both では印の無い字は決めずに残す．**印が 1 つも無いページは「まだ見ていない」として飛ばす**．
    使える字は `out/cells/approved/` に写して**固定**する (部品が増えて組み立て直しても形が変わらない)．
    使えない字は `data/compose_skip.txt` (以後組み立てない) と `data/to_write.txt` (手で書く候補) に入る．
    **使えるとして固定した字でも，明らかなゴミ・突き抜け・離れが見つかれば直す** (ユーザの指示)．
@@ -143,21 +162,24 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/review.py read review.pdf         # 印を
 python -I ${CLAUDE_SKILL_DIR}/scripts/plan_write.py --stage extra1 --to-write --max-strokes 6   # 評価で外した字 + 6 画以下
 python -I ${CLAUDE_SKILL_DIR}/scripts/plan_write.py --stage extra2 --freq                       # 残りを新聞の頻度の高い順に
 python -I ${CLAUDE_SKILL_DIR}/scripts/make_template.py --stage extra1
-python -I ${CLAUDE_SKILL_DIR}/scripts/extract_cells.py --stage extra1 --scan scans/extra1.pdf
+python -I ${CLAUDE_SKILL_DIR}/scripts/ingest.py --stage extra1 --scan <届いた PDF> --move   # 書いたら (4 と同じ)
 ```
 
 - **画数の少ない字 (目安 6 画以下) は組み立てずに書く**．部品を並べると部分のあいだが空き，書くほうが速い．
 - **組み直しても使えない字は書く**．
 - 頻度順の段は前のページほどよく使う字なので，**どこまで書くかはユーザが決める**．
   書かなかった字 (ほぼ使わない字) は `data/skip.txt` に入れると，以後どの選び方でも出てこない．
-- 書いた字は，その字の組み立てより優先してフォントに入る．書いた字は部品の出どころにもなるので，書いたら 6 の `compose.py` を回し直す．
-- 段を足したら `trace_font.py` を回し直す (弱い順に重ねる: 組み立て (未評価) → 固定した字 → 書いた字)．
-  未評価の組み立ての字を入れたくなければ `--no-pending`．
+- 書いた字は，その字の組み立てより優先してフォントに入る．書いた字は部品の出どころにもなるので，`ingest.py` は組み立ても回し直す．
+  組み直して新しく組めた字は `review.py pending` に出るので，7 の評価に回す．
+- フォントは弱い順に重ねる: 組み立て (未評価) → 固定した字 → 書いた字．未評価の組み立ての字を入れたくなければ `trace_font.py --no-pending`．
+- **書いた字も点検する**: ゴミ (浮いた点)・突き抜け (枠の端で切れた線)・離れ (本体から離れた画) を `out/qa/` の一覧とフォントの試し刷りで見る．
 
 ## 進め方の注意 (試作で分かったこと)
 
-- **PDF にタブレットのペンで直接書いた** (Ink 注釈) ときは，切り出しに `--no-align` を付ける．
-  四隅の印を探すと，書いた線を印と取り違えてページ全体がずれることがある．
+- **PDF にタブレットのペンで直接書いた** (Ink 注釈) ときは，切り出しが線のデータを使う (画像にしない)．
+  画像にすると，黒以外の色 (緑など) の線は薄くて拾えず，枠の外へ出た線の先が切れる．画像で切り出す (`--raster`) なら `--no-align` を付ける
+  (四隅の印を探すと，書いた線を印と取り違えてページ全体がずれることがある)．
+- ユーザは評価の PDF の枠の外 (字の右など) に，書き直した字を書き添えることがある．読み取りの結果と合わない字があれば PDF を見て確かめる．
 - テンプレートや評価の PDF は**色で区別しない**．白黒の画面や印刷で見る人がいる．明るさ (薄い字・黒い字) か線の太さで分ける．
 - 評価や書き込みを頼むときは，**何に印を付けるか (使える字か，使えない字か)** と，保存したら知らせてほしいことを伝えて止める．
 
@@ -168,6 +190,7 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/extract_cells.py --stage extra1 --scan sca
 ## スクリプト
 
 - 文字表とテンプレート: `chars.py`・`make_template.py`・`plan_write.py` (追加の段の字)・`make_parts_template.py`
+- 取り込みと状態: `ingest.py` (取り込みからフォントまで 1 本)・`status.py` (字ごとの状態)
 - 切り出しとフォント: `extract_cells.py`・`trace_font.py`・`polish_font.py`・`sample.py`
 - 組み立てと評価: `fetch_data.py`・`compose.py`・`composelib.py`・`review.py`・`eval_compose.py`
 - 共通・試験: `common.py`・`make_fake.py` (試験用の偽の筆跡)
