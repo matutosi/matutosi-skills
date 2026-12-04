@@ -261,6 +261,21 @@ class TestCompose(unittest.TestCase):
                  "data": {"x": ["a", "b"], "y": [28, 1]}, "colors": {"a": "#00ff00"}}
         self.assertEqual(self.kinds(layout([chart])), [])
 
+    def bar_label_count(self, chart):
+        comp = compose.Composer(layout([chart]))
+        comp.draw()
+        comp.plt.close(comp.fig)
+        return sum(1 for t in comp.texts if t[0] == "c.label")
+
+    def test_bar_labels_hidden_when_approx(self):
+        chart = {"type": "chart", "id": "c", "kind": "bar", "x": 60, "y": 5, "w": 55, "h": 50,
+                 "data": {"x": ["a", "b"], "y": [28, 1]}}
+        self.assertEqual(self.bar_label_count(chart), 2)
+        chart.update({"approx": True, "approx_note": "(approx.)"})
+        self.assertEqual(self.bar_label_count(chart), 0)   # 概略なら既定で出さない
+        chart["bar_labels"] = True
+        self.assertEqual(self.bar_label_count(chart), 2)   # 明示すれば出す
+
     def test_box_wrap(self):
         lay = layout([{"type": "box", "id": "b", "x": 60, "y": 5, "w": 20, "h": 30, "size": 9,
                        "text": "a b c d e f g h i j k l m n o p"}])

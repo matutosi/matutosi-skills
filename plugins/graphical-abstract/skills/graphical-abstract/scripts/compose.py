@@ -393,7 +393,8 @@ class Composer:
             ax.bar(pos, ys, color=cs, width=float(el.get("bar_width", 0.6)))
             ax.set_xticks(pos)
             ax.set_xticklabels([str(v) for v in xs])
-            if el.get("bar_labels", True):
+            # 概略の値 (原図からの読み取り) は，棒の上の数が正確な値に見えるので既定で出さない
+            if el.get("bar_labels", not el.get("approx")):
                 for p, v in zip(pos, ys):
                     t = ax.text(p, v, " %s" % _fmt(v), ha="center", va="bottom", fontsize=size)
                     self.texts.append((el["id"] + ".label", t, (x, y, w, h), True, el["id"]))
