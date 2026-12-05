@@ -36,6 +36,11 @@ def layout():
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
+def is_variant_stage(stage):
+    """異体の段 (alt1・alt2 など．plan_variants.py．同じ字のもう 1 つの書き方で，1 つ目の形を上書きしない)．"""
+    return stage.startswith("alt")
+
+
 def is_parts_stage(stage):
     """部品の段 (parts・parts2 など．書いた字ではない)．"""
     return stage.startswith("parts")
@@ -43,7 +48,7 @@ def is_parts_stage(stage):
 
 def written_stages():
     """書いた字の段 (layout.json の順．部品の段を除く)．"""
-    return [s for s in layout() if not is_parts_stage(s)]
+    return [s for s in layout() if not is_parts_stage(s) and not is_variant_stage(s)]
 
 
 def cell_path(stage, ch):
