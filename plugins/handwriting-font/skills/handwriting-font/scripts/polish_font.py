@@ -39,6 +39,8 @@ for g in f.glyphs():
             g.width = adv
             tight += 1
 f.fontname = f.fontname  # 名前はそのまま
+if hasattr(f, "os2_use_typo_metrics"):
+    f.os2_use_typo_metrics = True   # 行の高さを sTypo* で決める (和文では必須．trace_font.py と同じ)
 f.generate(a.out + ".ttf")
 f.generate(a.out + ".otf")
 print(f"仕上げ {n} 字 (字間を詰めた {tight} 字) → {a.out}.ttf / .otf")

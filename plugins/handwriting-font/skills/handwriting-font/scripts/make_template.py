@@ -39,7 +39,8 @@ COLS, ROWS = 10, 12
 PITCH_X, PITCH_Y = 18.0, 21.0      # mm
 BOX_W, BOX_H = 18.0, 20.0          # 書く枠 (mm)．見本は枠の中に薄い灰色で入れる
 X0, Y_TOP = 15.0, 297.0 - 26.0     # 左端と，最上段の枠の上端 (mm)
-SAMPLE_GRAY = 0.80                 # 見本の灰色．2 値化 (しきい値 135/255) で消える明るさ
+SAMPLE_GRAY = 0.80                 # 見本の灰色 (約 204/255)．2 値化 (しきい値は 110-170) で消える明るさ
+GUIDES = True                      # 枠の中の十字の補助線 (--no-guides で消す)
 MARK = 8.0                         # 位置合わせの四角 (mm)
 MARK_POS = [(8, 8), (210 - 8 - MARK, 8), (8, 297 - 8 - MARK), (210 - 8 - MARK, 297 - 8 - MARK)]  # 左下原点
 BASELINE_MM = 3.5                # 枠の下からベースラインまで (mm)．g・y などの下の突き出しの余裕
@@ -95,11 +96,12 @@ def build(stage: str, chars: list[str]):
             c.setStrokeColorRGB(*BLUE)
             c.setLineWidth(0.6)
             c.rect(x * mm, y_box_bottom * mm, BOX_W * mm, BOX_H * mm, stroke=1, fill=0)
-            c.setLineWidth(0.3)
-            c.setDash(1.2, 1.2)
-            c.line((x + BOX_W / 2) * mm, y_box_bottom * mm, (x + BOX_W / 2) * mm, y_box_top * mm)
-            c.line(x * mm, (y_box_bottom + BOX_H / 2) * mm, (x + BOX_W) * mm, (y_box_bottom + BOX_H / 2) * mm)
-            c.setDash()
+            if GUIDES:   # 中心の十字の補助線 (スキャンに残るときは --no-guides で消す)
+                c.setLineWidth(0.3)
+                c.setDash(1.2, 1.2)
+                c.line((x + BOX_W / 2) * mm, y_box_bottom * mm, (x + BOX_W / 2) * mm, y_box_top * mm)
+                c.line(x * mm, (y_box_bottom + BOX_H / 2) * mm, (x + BOX_W) * mm, (y_box_bottom + BOX_H / 2) * mm)
+                c.setDash()
             # ベースライン (枠の下から 2 mm)
             c.setLineWidth(0.5)
             c.line(x * mm, (y_box_bottom + BASELINE_MM) * mm, (x + BOX_W) * mm, (y_box_bottom + BASELINE_MM) * mm)
@@ -114,7 +116,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", help="この段だけを作る (data/<段>.txt の字．追加の段は plan_write.py で作る)")
     ap.add_argument("--chars-file", help="段の字の一覧を別のファイルから読む")
+    ap.add_argument("--no-guides", action="store_true",
+                    help="枠の中の十字の補助線を描かない (スキャンで補助線が字に残るとき．枠とベースラインは残す)")
     a = ap.parse_args()
+    global GUIDES
+    GUIDES = not a.no_guides
     lay_p = ROOT / "data" / "layout.json"
     out = json.loads(lay_p.read_text(encoding="utf-8")) if lay_p.exists() else {}   # ほかの段 (parts など) は残す
     for stage in ([a.stage] if a.stage else ["stage1", "stage2"]):
