@@ -5,6 +5,9 @@ python -I review.py sheet [--chars-file F]           見比べの画像 out/revi
 python -I review.py reject --chars "字…"             サブエージェント (やユーザ) が使えないとした字を外す
 python -I review.py pdf --out R.pdf [--chars-file F] ユーザが印を付ける PDF (枠の位置は R.json)
 python -I review.py read R.pdf [--mark both|ok|ng]   PDF のペンの印 (Ink 注釈) を読み，固定・外すを反映する
+--source ml (pending・sheet・pdf に付ける): 組み立ての字ではなく，ml_generate.py が作った AI の候補 (out/cells/ml) を評価する．
+  PDF の枠には候補を大きく，組み立ての字があれば右下に小さく添える．read は PDF を作ったときの指定に従う．
+  ◯ の字は approved に固定し，× の字は data/ml_skip.txt に足して候補を消す (以後 ml_generate.py で作らない)．
 
 印の付け方 (pdf の --mark．既定 both): 使える字は ◯ で囲み，使えない字は × を書く．
 丸と × は線の形で見分ける (まっすぐな線が × の画)．印の無い字は決めずに残す．
@@ -29,7 +32,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 REVIEW = K.ROOT / "out" / "review"
 
 
-def pending():
+def pending(source="composed"):
+    if source == "ml":
+        return sorted(K.chars_in("ml") - K.chars_in("approved"))
     composed = K.chars_in("composed")
     rep = K.ROOT / "out" / "composed_report.txt"
     order = [ln.split("\t")[0] for ln in rep.read_text(encoding="utf-8").splitlines() if "\t" in ln] if rep.exists() else []
@@ -38,7 +43,7 @@ def pending():
 
 
 def cmd_pending(a):
-    chars = pending()
+    chars = pending(a.source)
     REVIEW.mkdir(parents=True, exist_ok=True)
     (REVIEW / "pending.txt").write_text("".join(chars) + "\n", encoding="utf-8")
     print(f"未評価 {len(chars)} 字 → {REVIEW / 'pending.txt'}")
@@ -46,8 +51,8 @@ def cmd_pending(a):
 
 def cmd_sheet(a):
     from PIL import Image, ImageDraw, ImageFont
-    chars = K.read_charlist(a.chars_file) if a.chars_file else pending()
-    chars = [c for c in chars if K.cell_path("composed", c).exists()]
+    chars = K.read_charlist(a.chars_file) if a.chars_file else pending(a.source)
+    chars = [c for c in chars if K.cell_path(a.source, c).exists()]
     font = ImageFont.truetype(K.find_jp_font(), 100)
     REVIEW.mkdir(parents=True, exist_ok=True)
     for f in REVIEW.glob("check_*"):
@@ -60,7 +65,7 @@ def cmd_sheet(a):
         d = ImageDraw.Draw(sheet)
         for j, ch in enumerate(page):
             r, c = divmod(j, cols)
-            im = np.where(K.read_bmp(K.cell_path("composed", ch)) > 0, 0, 255).astype(np.uint8)
+            im = np.where(K.read_bmp(K.cell_path(a.source, ch)) > 0, 0, 255).astype(np.uint8)
             sheet.paste(Image.fromarray(cv2.resize(im, (120, 114), interpolation=cv2.INTER_AREA)), (c * 130 + 5, r * 260 + 8))
             d.text((c * 130 + 10, r * 260 + 130), ch, font=font, fill=0)
             d.line([(c * 130 + 128, r * 260), (c * 130 + 128, r * 260 + 255)], fill=200)
@@ -69,8 +74,14 @@ def cmd_sheet(a):
     print(f"{len(chars)} 字・{-(-len(chars) // per)} 枚 → {REVIEW}")
 
 
-def reject(chars):
+def reject(chars, source="composed"):
     chars = [c for c in chars if not c.isspace()]
+    if source == "ml":
+        for c in chars:
+            p = K.cell_path("ml", c)
+            if p.exists():
+                p.unlink()
+        return K.add_chars(K.DATA / "ml_skip.txt", chars), 0
     n1 = K.add_chars(K.DATA / "compose_skip.txt", chars)
     n2 = K.add_chars(K.DATA / "to_write.txt", chars)
     for c in chars:
@@ -80,10 +91,10 @@ def reject(chars):
     return n1, n2
 
 
-def approve(chars):
+def approve(chars, source="composed"):
     n = 0
     for c in chars:
-        src = K.cell_path("composed", c)
+        src = K.cell_path(source, c)
         if src.exists():
             dst = K.cell_path("approved", c)
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -93,14 +104,17 @@ def approve(chars):
 
 
 def cmd_reject(a):
-    n1, n2 = reject(a.chars)
+    n1, n2 = reject(a.chars, a.source)
     print(f"外す字を {n1} 字足した (data/compose_skip.txt)．手で書く候補に {n2} 字足した (data/to_write.txt)")
 
 
 def cmd_pdf(a):
     import pymupdf
-    chars = K.read_charlist(a.chars_file) if a.chars_file else pending()
-    chars = [c for c in chars if K.cell_path("composed", c).exists()]
+    chars = K.read_charlist(a.chars_file) if a.chars_file else pending(a.source)
+    chars = [c for c in chars if K.cell_path(a.source, c).exists()]
+    if not chars:
+        print("評価する字が無い" + (" (out/cells/ml が空．先に ml_generate.py を回す)" if a.source == "ml" else ""))
+        return
     MM = 72 / 25.4
     COLS, ROWS = 6, 10
     X0, Y0, CW, CH = 12 * MM, 22 * MM, 31 * MM, 26 * MM
@@ -113,22 +127,29 @@ def cmd_pdf(a):
     for pi in range(0, len(chars), per):
         page = doc.new_page(width=595, height=842)
         page.insert_font(fontname="jp", fontfile=font)
-        page.insert_text((X0, 14 * MM), f"組み立てた字の評価  {pi // per + 1}/{-(-len(chars) // per)}  {how}",
+        what = "AI (MX-Font) の候補の評価 (右下の小さい字は組み立て)" if a.source == "ml" else "組み立てた字の評価"
+        page.insert_text((X0, 14 * MM), f"{what}  {pi // per + 1}/{-(-len(chars) // per)}  {how}",
                          fontname="jp", fontsize=10)
         for j, ch in enumerate(chars[pi:pi + per]):
             r, c = divmod(j, COLS)
             x, y = X0 + c * CW, Y0 + r * CH
             rect = pymupdf.Rect(x, y, x + CW - 2 * MM, y + CH - 2 * MM)
             page.draw_rect(rect, color=(0.6, 0.6, 0.6), width=0.6)
-            im = np.where(K.read_bmp(K.cell_path("composed", ch)) > 0, 0, 255).astype(np.uint8)
+            im = np.where(K.read_bmp(K.cell_path(a.source, ch)) > 0, 0, 255).astype(np.uint8)
             g = 19 * MM
             page.insert_image(pymupdf.Rect(x + 2 * MM, y + 2 * MM, x + 2 * MM + g, y + 2 * MM + g * 114 / 120),
                               stream=cv2.imencode(".png", im)[1].tobytes())
             page.insert_text((x + 22 * MM, y + 13 * MM), ch, fontname="jp", fontsize=20, color=(0.35, 0.35, 0.35))
-            page.insert_text((x + 22 * MM, y + 21 * MM), str(pi + j + 1), fontname="jp", fontsize=8, color=(0.5, 0.5, 0.5))
+            cp = K.cell_path("composed", ch)
+            if a.source == "ml" and cp.exists():   # 組み立ての字を小さく添える (見比べ用．印は候補に付ける)
+                sm = np.where(K.read_bmp(cp) > 0, 0, 255).astype(np.uint8)
+                page.insert_image(pymupdf.Rect(x + 22 * MM, y + 15 * MM, x + 29 * MM, y + 15 * MM + 7 * MM * 114 / 120),
+                                  stream=cv2.imencode(".png", sm)[1].tobytes())
+            page.insert_text((x + 0.8 * MM, y + 23.3 * MM) if a.source == "ml" else (x + 22 * MM, y + 21 * MM), str(pi + j + 1), fontname="jp", fontsize=8, color=(0.5, 0.5, 0.5))
             cells.append({"ch": ch, "page": pi // per + 1, "rect": [round(v, 2) for v in rect]})
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     doc.save(a.out)
-    Path(a.out).with_suffix(".json").write_text(json.dumps({"mark": a.mark, "cells": cells}, ensure_ascii=False), encoding="utf-8")
+    Path(a.out).with_suffix(".json").write_text(json.dumps({"mark": a.mark, "source": a.source, "cells": cells}, ensure_ascii=False), encoding="utf-8")
     print(f"{a.out} {len(chars)} 字 {doc.page_count} ページ (印: {how})")
 
 
@@ -181,6 +202,7 @@ def cmd_read(a):
     meta = json.loads(Path(a.pdf).with_suffix(".json").read_text(encoding="utf-8"))
     cells = meta["cells"]
     mark = a.mark or meta.get("mark", "ng")
+    source = meta.get("source", "composed")
     hit, blank = marked(a.pdf, cells)
     if blank:   # 印の無いページはまだ見ていないとみなす (使える字に印を付ける方式で，全部を使えないにしないため)
         print(f"印の無いページ {sorted(blank)} は評価していないものとして飛ばす")
@@ -196,12 +218,13 @@ def cmd_read(a):
     stem = Path(a.pdf).stem
     (ev / f"{stem}_ok.txt").write_text("".join(ok) + "\n", encoding="utf-8")
     (ev / f"{stem}_ng.txt").write_text("".join(ng) + "\n", encoding="utf-8")
-    n_app = approve(ok)
-    reject(ng)
+    n_app = approve(ok, source)
+    reject(ng, source)
     meaning = {"both": "丸は使える・× は使えない", "ok": "印は使える", "ng": "印は使えない"}[mark]
     print(f"枠 {len(allc)}・印のある字 {len(hit)} ({meaning})")
     print(f"使える {len(ok)} 字 → 固定 {n_app} 字 (out/cells/approved): {''.join(ok)}")
-    print(f"使えない {len(ng)} 字 → data/compose_skip.txt と data/to_write.txt へ: {''.join(ng)}")
+    where = "data/ml_skip.txt へ (候補を消した)" if source == "ml" else "data/compose_skip.txt と data/to_write.txt へ"
+    print(f"使えない {len(ng)} 字 → {where}: {''.join(ng)}")
     if undecided:
         print(f"印の無い字 {len(undecided)} 字は決めずに残した: {''.join(undecided)}")
     if both_marks:
@@ -211,12 +234,17 @@ def cmd_read(a):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("pending")
+    src_help = "composed: 組み立てた字 (既定)，ml: ml_generate.py の AI の候補"
+    s = sub.add_parser("pending")
+    s.add_argument("--source", choices=["composed", "ml"], default="composed", help=src_help)
     s = sub.add_parser("sheet")
     s.add_argument("--chars-file")
+    s.add_argument("--source", choices=["composed", "ml"], default="composed", help=src_help)
     s = sub.add_parser("reject")
     s.add_argument("--chars", required=True)
+    s.add_argument("--source", choices=["composed", "ml"], default="composed", help=src_help)
     s = sub.add_parser("pdf")
+    s.add_argument("--source", choices=["composed", "ml"], default="composed", help=src_help)
     s.add_argument("--out", required=True)
     s.add_argument("--chars-file")
     s.add_argument("--mark", choices=["both", "ok", "ng"], default="both",

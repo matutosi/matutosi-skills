@@ -13,6 +13,9 @@ python -I status.py --list <状態>          その状態の字を並べる (状
   書く候補      data/to_write.txt のうち，まだ書いていない字
   不要          data/skip.txt (書かないと決めた字)
   未記入        テンプレートに載せたが書いていない字 (data/layout.json の段)
+  大きさの外れ  out/size_outliers.tsv (trace_font.py が大きさ・位置を中央値へ半分寄せた字)
+  AI 候補       out/cells/ml/ (ml_generate.py が作った候補．評価で ◯ にすると固定になる)
+  要確認        out/size_outliers.tsv のうち，極端に外れて動かさなかった字 (切り出しの不具合を疑う)
 """
 import argparse
 import sys
@@ -22,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as K  # noqa: E402
 
 SOURCES = ("書いた字", "固定", "未評価", "無し")
-FLAGS = ("外した", "書く候補", "不要", "未記入")
+FLAGS = ("外した", "書く候補", "不要", "未記入", "大きさの外れ", "要確認", "AI 候補")
 
 
 def collect():
@@ -38,7 +41,15 @@ def collect():
     to_write = K.read_charset(K.DATA / "to_write.txt")
     not_needed = K.read_charset(K.DATA / "skip.txt")
     on_template = {cell["ch"] for s in stages for page in lay[s]["pages"] for cell in page["cells"]}
-    allc = set(written) | approved | composed | skip_c | to_write | not_needed | on_template
+    outlier, check = set(), set()
+    rep = K.CELLS.parent / "size_outliers.tsv"
+    if rep.exists():
+        for ln in rep.read_text(encoding="utf-8").splitlines()[1:]:
+            f = ln.split("\t")
+            if len(f) >= 3 and f[0]:
+                (check if f[2].startswith("要確認") else outlier).add(f[0])
+    ml = K.chars_in("ml")
+    allc = set(written) | ml | approved | composed | skip_c | to_write | not_needed | on_template
     out = {}
     for c in allc:
         if c in written:
@@ -58,6 +69,12 @@ def collect():
             flags.add("不要")
         if c in on_template and c not in written:
             flags.add("未記入")
+        if c in outlier:
+            flags.add("大きさの外れ")
+        if c in check:
+            flags.add("要確認")
+        if c in ml and c not in written and c not in approved:
+            flags.add("AI 候補")
         out[c] = {"形": src, "段": written.get(c, ""), "印": flags}
     return out
 

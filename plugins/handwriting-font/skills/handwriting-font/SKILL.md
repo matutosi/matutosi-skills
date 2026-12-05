@@ -59,6 +59,8 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/make_template.py
 3. 英字・数字は，枠の下の太めの線 (ベースライン) に底をそろえ，枠の高さの 3/4 くらいまで大きく書く．
 4. 書き損じは修正液か，別の紙に書き直す．
 5. **真上から，影を出さずにスキャン**し，ページ順の 1 つの PDF か，ページ順に名前を付けた画像にして `scans/` に入れる．
+   **スキャンはカラーかグレースケールで (300〜400 dpi)．白黒 (2 値) にしない**．スキャナが 2 値にすると，薄い見本や枠の線が黒く残ったり，細い払いが途切れたりする．2 値化はこちらで行う．
+- 補助線 (枠の中の点線の十字) がスキャンで字に残るときは，`make_template.py --no-guides` で補助線の無いテンプレートを作り直す (枠とベースラインは残る)．
 **ここで一度止め，スキャンを待つ** (質問で終わらず「待っている」と伝える)．
 
 ## 4. 取り込んで TTF にする
@@ -79,8 +81,13 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/ingest.py --stage stage1 --scan <届いた
 - 書いていない字は「未記入」として一覧に出て，フォントには入らない．後の段が先の段を上書きする．
 - 出力は `out/MyHand.ttf` (仕上げると `out/MyHand_ff.ttf`・`.otf`)．
 - 1 つずつ回すときは `extract_cells.py --stage <段> --scan <ファイル>` → `trace_font.py [--name MyHand]`．
+- **2 値化のしきい値**はページごとに大津法で決める (110〜170 に収める．使った値が出る)．薄い鉛筆で線が切れる・紙の汚れが残るときは `extract_cells.py --thresh <値>` で固定する (以前の既定は 135)．
+- `trace_font.py` は字の画像を 2 倍に拡大してから輪郭にする (縁の段差が減る．`--upscale 1` で元の大きさのまま)．
+- **大きさ・位置の寄せ**: 書いたかな・漢字のうち，大きさ・中心が同じ種類の中央値から外れた字 (大きさ ±25%・中心 120 単位．見本の書体での字ごとの本来の大きさ (「口」は小さい・濁点で右に寄るなど) は差し引く) だけを，中央値へ**半分**寄せる．全部をそろえると手書きのばらつきが消えるため．一覧は `out/size_outliers.tsv`，`status.py` の印は「大きさの外れ」．`--no-normalize` で寄せない．
+  大きさが中央値の 50% 未満・160% 超の字は切り出しの不具合を疑って**動かさず**「要確認」の印を付ける．`out/qa` で切り出しを見て，ユーザに書き直すかを聞く．
+- できるフォントは和文の寸法 (OS/2 の USE_TYPO_METRICS と BASE 表．仮想ボディの下端 -120・欧文のベースライン 0) を持つ．アプリによって行の高さや欧文との並びがずれないため．
 
-**字ごとの状態**は `status.py` で見る (フォントに入る形と，外した・書く候補・不要・未記入の印)．場当たりのスクリプトで調べない．
+**字ごとの状態**は `status.py` で見る (フォントに入る形と，外した・書く候補・不要・未記入・大きさの外れ・要確認の印)．場当たりのスクリプトで調べない．
 
 ```
 python -I ${CLAUDE_SKILL_DIR}/scripts/status.py --summary        # 状態ごとの字数
@@ -154,6 +161,31 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/review.py read review.pdf         # 印を
 **数回で点が伸びなくなったら止め，その字は手で書く** (試作では 3 回で 3% ほどしか伸びなかった)．
 直し方の案がユーザの指示 (例: 冠の置き方) と食い違うときは，ユーザの指示を採る．
 
+## 7.5 AI (MX-Font) で候補を作る (任意．GPU があると速い)
+
+組み立てで使えなかった字 (外した字) や書く候補を，学習済みの few-shot のフォント生成 MX-Font で作り，**同じ評価の PDF で選ぶ**．
+試作では，組み立てで崩れた字 20 字のうち 13 字で MX-Font のほうが良く，悪いのは 1 字だった．
+一方，組み立てで使えた字と比べると良いのは 20 字中 5 字で，画数の多い字は線が詰まる．**組み立ての代わりではなく，その次の手**として使う．
+処理は手元だけで，筆跡は外へ送らない．
+
+1. 準備 (1 回だけ．ユーザの了承を得てから): `git clone https://github.com/clovaai/mxfont` (MIT．学習済みの重み `generator.pth` を含む)．
+   別の仮想環境に torch・torchvision (GPU があれば CUDA 版)・`sconf`・その README の依存と，`opencv-python-headless`・`pymupdf`・`pillow`・`numpy` を入れる．
+2. 候補を作る (その環境の Python で．作業フォルダで実行):
+   ```
+   <venv の python> -I ${CLAUDE_SKILL_DIR}/scripts/ml_generate.py --mxfont <clone したフォルダ> [--from 外した,書く候補] [--chars "字…"] [--refs 8]
+   ```
+   - 字の形は見本の書体 (`HANDFONT_SAMPLE_FONT`．日本の字体) から，書きぶりは書いた漢字 `--refs` 字 (4〜16 で差はほとんど無い) から取る．
+   - 出力は 128px なので，灰色のまま拡大してから 2 値にし，線の太さ・大きさ・位置を書いた漢字の中央値に合わせて `out/cells/ml/` に書く．
+   - 書いた字・固定した字・評価で × にした字 (`data/ml_skip.txt`) は作らない．
+3. 評価 (7 と同じ流れ．`--source ml` を付ける):
+   ```
+   python -I ${CLAUDE_SKILL_DIR}/scripts/review.py pdf --source ml --out out/review/ml.pdf
+   python -I ${CLAUDE_SKILL_DIR}/scripts/review.py read out/review/ml.pdf
+   ```
+   枠には候補を大きく，組み立ての字があれば右下に小さく添える．◯ の字は `out/cells/approved/` に固定し (組み立ての字より優先)，
+   × の字は `data/ml_skip.txt` に足して候補を消す．`status.py` の印は「AI 候補」．
+4. 線は本物より均一で整いすぎる (手書きの強弱・かすれは出ない)．本文に混ぜて浮かないかを `sample.py` で見てもらう．
+
 ## 8. 手で書く字を足す (追加の段)
 
 組み立てより書くほうが速い・確かな字を，追加の段のテンプレートにする．
@@ -193,6 +225,7 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/ingest.py --stage extra1 --scan <届いた
 - 取り込みと状態: `ingest.py` (取り込みからフォントまで 1 本)・`status.py` (字ごとの状態)
 - 切り出しとフォント: `extract_cells.py`・`trace_font.py`・`polish_font.py`・`sample.py`
 - 組み立てと評価: `fetch_data.py`・`compose.py`・`composelib.py`・`review.py`・`eval_compose.py`
+- AI の候補 (任意): `ml_generate.py` (MX-Font．別の環境で動かす．MX-Font 本体と重みは含まない)
 - 共通・試験: `common.py`・`make_fake.py` (試験用の偽の筆跡)
 
 `data/joyo.txt` は常用漢字 2,140 字 (Unicode の Unihan データベースの `kJoyoKanji`)．

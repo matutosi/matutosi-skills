@@ -86,7 +86,21 @@ class PipelineTest(unittest.TestCase):
                          ["extract_cells.py", "--stage", "stage1", "--scan", "fake.pdf"], ["trace_font.py"]):
                 r = run(*step[:1], d, *step[1:])
                 self.assertEqual(r.returncode, 0, step[0] + "\n" + r.stdout + r.stderr)
-            self.assertTrue(os.path.getsize(os.path.join(d, "out", "MyHand.ttf")) > 1000)
+            ttf = os.path.join(d, "out", "MyHand.ttf")
+            self.assertTrue(os.path.getsize(ttf) > 1000)
+            # 和文フォントの寸法: USE_TYPO_METRICS (fsSelection の bit 7) と BASE 表 (ideo -120・romn 0)
+            from fontTools.ttLib import TTFont
+            f = TTFont(ttf)
+            self.assertTrue(f["OS/2"].fsSelection & 0x80)
+            self.assertGreaterEqual(f["OS/2"].version, 4)
+            self.assertIn("BASE", f)
+            axis = f["BASE"].table.HorizAxis
+            self.assertEqual(axis.BaseTagList.BaselineTag, ["ideo", "romn"])
+            # 大きさ・位置の寄せの一覧ができる (偽の筆跡では字が少なく，寄せる字は無くてよい)
+            self.assertTrue(os.path.exists(os.path.join(d, "out", "size_outliers.tsv")))
+            # 補助線を消したテンプレートも作れる
+            r = run("make_template.py", d, "--no-guides")
+            self.assertEqual(r.returncode, 0, r.stderr)
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -116,6 +130,47 @@ class PipelineTest(unittest.TestCase):
             self.assertIn("未記入", lines[1])
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def _load(script):
+    spec = importlib.util.spec_from_file_location(script[:-3], os.path.join(SCRIPTS, script))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+@unittest.skipUnless(_have_pipeline(), "OpenCV・fontTools などが無いので飛ばす")
+class QualityTest(unittest.TestCase):
+    def test_glyph_class(self):
+        tf = _load("trace_font.py")
+        self.assertEqual(tf.glyph_class(ord("あ")), "kana")
+        self.assertEqual(tf.glyph_class(ord("ア")), "kana")
+        self.assertEqual(tf.glyph_class(ord("山")), "kanji")
+        for ch in "っャーA1、「":
+            self.assertIsNone(tf.glyph_class(ord(ch)), ch)
+
+    def test_plan_normalize_moves_only_outliers_half_way(self):
+        """大きさ・位置が中央値から外れた字だけを，中央値へ半分寄せる．字数の少ない種類は寄せない．"""
+        tf = _load("trace_font.py")
+        boxes = {0x4E00 + i: ("kanji", 700.0, 500.0, 380.0) for i in range(11)}
+        boxes[0x5000] = ("kanji", 1000.0, 500.0, 380.0)   # 大きすぎる
+        boxes[0x5001] = ("kanji", 700.0, 500.0, 600.0)    # 上にずれた
+        boxes[0x3042] = ("kana", 1000.0, 500.0, 380.0)    # かなは 1 字だけ (中央値を出さない)
+        plan = tf.plan_normalize(boxes)
+        self.assertEqual(set(plan), {0x5000, 0x5001})
+        self.assertAlmostEqual(plan[0x5000][0], 0.85)      # (1000 + 700) / 2 / 1000
+        self.assertEqual(plan[0x5000][3], 0.0)
+        self.assertAlmostEqual(plan[0x5001][3], -110.0)    # (380 - 600) / 2
+        self.assertEqual(plan[0x5001][0], 1.0)
+
+    def test_page_threshold_is_clamped(self):
+        import numpy as np
+        ec = _load("extract_cells.py")
+        img = np.full((200, 200), 250, np.uint8)
+        img[50:150, 50:150] = 20
+        t = ec.page_threshold(img)
+        self.assertTrue(110 <= t <= 170, t)
+        self.assertEqual(ec.page_threshold(np.full((50, 50), 255, np.uint8)), 110)   # 何も書いていないページ
 
 
 def _have_compose():
@@ -181,6 +236,59 @@ class ComposeTest(unittest.TestCase):
         r = run("compose.py", d, "--targets", "targets.txt")
         self.assertEqual(sorted(os.listdir(os.path.join(d, "out", "cells", "composed"))),
                          sorted(f"U+{ord(c['ch']):04X}.bmp" for c in cells[2:]))
+
+    def test_review_ml_candidates(self):
+        """AI の候補 (out/cells/ml．ここでは書いた字を写して代わりにする) を評価: ◯ は固定，× は ml_skip へ．"""
+        import json
+        import math
+        import pymupdf
+        d = self.d
+        src = os.path.join(d, "out", "cells", "stage1")
+        ml = os.path.join(d, "out", "cells", "ml")
+        os.makedirs(ml)
+        for ch in "呆杲杳":
+            shutil.copyfile(os.path.join(src, sorted(os.listdir(src))[0]), os.path.join(ml, f"U+{ord(ch):04X}.bmp"))
+        r = run("review.py", d, "pdf", "--source", "ml", "--out", "ml.pdf")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(d, "ml.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        self.assertEqual(meta["source"], "ml")
+        cells = meta["cells"]
+        self.assertEqual([c["ch"] for c in cells], sorted("呆杲杳"))
+        doc = pymupdf.open(os.path.join(d, "ml.pdf"))
+        x0, y0, x1, y1 = cells[0]["rect"]
+        cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, min(x1 - x0, y1 - y0) / 2 - 4
+        doc[0].add_ink_annot([[(cx + rr * math.cos(t / 20 * 5.8), cy + rr * math.sin(t / 20 * 5.8)) for t in range(21)]])
+        x0, y0, x1, y1 = cells[1]["rect"]
+        doc[0].add_ink_annot([[(x0 + 5 + i * (x1 - x0 - 10) / 10, y0 + 5 + i * (y1 - y0 - 10) / 10) for i in range(11)],
+                              [(x1 - 5 - i * (x1 - x0 - 10) / 10, y0 + 5 + i * (y1 - y0 - 10) / 10) for i in range(11)]])
+        doc.saveIncr()
+        doc.close()
+        r = run("review.py", d, "read", "ml.pdf")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.listdir(os.path.join(d, "out", "cells", "approved")), [f"U+{ord(cells[0]['ch']):04X}.bmp"])
+        self.assertEqual(read(d, "data/ml_skip.txt"), [cells[1]["ch"]])
+        self.assertFalse(os.path.exists(os.path.join(ml, f"U+{ord(cells[1]['ch']):04X}.bmp")))
+        self.assertFalse(os.path.exists(os.path.join(d, "data", "compose_skip.txt")))   # 組み立ての「外した」には足さない
+        r = run("status.py", d, "--chars", cells[2]["ch"])
+        self.assertIn("AI 候補", r.stdout)
+
+    def test_ml_post_matches_written_geometry(self):
+        """ml_generate.post: 128px の出力を，書いた字の大きさ・中心・線の太さに合わせ，隅の点を消す．"""
+        import cv2
+        import numpy as np
+        mg = _load("ml_generate.py")
+        g = np.full((128, 128), 255, np.uint8)
+        cv2.line(g, (30, 40), (100, 40), 0, 6)
+        cv2.line(g, (64, 20), (64, 110), 0, 6)
+        g[3, 3] = 120   # 隅の薄い点 (ごみ)
+        st = dict(shape=(300, 270), size=220.0, cx=135.0, cy=150.0, stroke=12.0)
+        ink = mg.post(g, st)
+        self.assertEqual(ink.shape, (300, 270))
+        ys, xs = np.nonzero(ink)
+        self.assertAlmostEqual(max(xs.max() - xs.min(), ys.max() - ys.min()), 220, delta=8)
+        self.assertAlmostEqual((xs.max() + xs.min()) / 2, 135, delta=4)
+        self.assertAlmostEqual(mg.stroke(ink), 12.0, delta=1.5)
 
     def test_mark_kinds(self):
         sys.path.insert(0, SCRIPTS)

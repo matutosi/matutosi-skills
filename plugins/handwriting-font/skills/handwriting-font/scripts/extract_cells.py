@@ -154,7 +154,8 @@ def main():
     ap.add_argument("--stage", required=True)
     ap.add_argument("--scan", required=True)
     ap.add_argument("--dpi", type=int, default=400)
-    ap.add_argument("--thresh", type=int, default=135)
+    ap.add_argument("--thresh", type=int, default=None,
+                    help="2 値化のしきい値 (0-255)．既定はページごとに大津法で決める (110-170 に収める)．以前の固定値は 135")
     ap.add_argument("--no-align", action="store_true",
                     help="位置合わせをしない．テンプレートの PDF にタブレットのペンで直接書いた (Ink 注釈) ときに使う")
     ap.add_argument("--raster", action="store_true",
@@ -170,7 +171,7 @@ def main():
     out_qa.mkdir(parents=True, exist_ok=True)
     k = K_DPI / 25.4
     bw_mm, bh_mm = layout["box"]
-    written, empty = 0, []
+    written, empty, thresholds = 0, [], []
     for pi, (name, gray) in enumerate(load_pages(Path(a.scan), a.dpi), 1):
         if pi > len(layout["pages"]):
             print("ページが多すぎる:", name)
@@ -186,7 +187,10 @@ def main():
                 print(f"{name}: {e}")
                 continue
         norm = flatten(can)
-        _, ink = cv2.threshold(norm, a.thresh, 255, cv2.THRESH_BINARY_INV)
+        th = a.thresh if a.thresh is not None else page_threshold(norm)
+        _, ink = cv2.threshold(norm, th, 255, cv2.THRESH_BINARY_INV)
+        if a.thresh is None:
+            thresholds.append(th)
         sheet = np.full((layout["rows"] * 130, layout["cols"] * 130), 255, np.uint8)
         for cell in page["cells"]:
             x0 = round((cell["x"] + INSET_MM) * k)
@@ -213,8 +217,17 @@ def main():
             written += 1
         cv2.imencode(".png", sheet)[1].tofile(str(out_qa / f"{a.stage}_{name}.png"))
     print(f"書き出し {written} 字．未記入の文字 {len(empty)} 字")
+    if thresholds:
+        print(f"2 値化のしきい値 (大津法．ページごと): {' '.join(str(t) for t in thresholds)}")
     if empty:
         print("未記入:", "".join(empty[:200]))
+
+
+def page_threshold(norm, lo=110, hi=170):
+    """背景をならしたページ (flatten 後) のしきい値を大津法で決める．
+    書き込みの少ないページや薄い鉛筆で外れた値にならないよう lo..hi に収める．"""
+    t, _ = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return int(min(max(t, lo), hi))
 
 
 def save_cell(out_cells, ch, clean):
