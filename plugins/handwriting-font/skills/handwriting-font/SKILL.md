@@ -153,6 +153,12 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/review.py read review.pdf         # 印を
    使える字は `out/cells/approved/` に写して**固定**する (部品が増えて組み立て直しても形が変わらない)．
    使えない字は `data/compose_skip.txt` (以後組み立てない) と `data/to_write.txt` (手で書く候補) に入る．
    **使えるとして固定した字でも，明らかなゴミ・突き抜け・離れが見つかれば直す** (ユーザの指示)．
+4. **出っ張りの印** (どの `--mark` でも): 線の端の突起などを**小さな ◯ (差し渡し 10 mm 未満)** で囲んでもらうと，
+   `read` はその字を使えるとし，固定する前に ◯ の中だけを削る (径 11 px のオープニングで細い突起を落とし，離れて残った小さな塊も消す)．
+   削る前後は `out/review/bumps_<PDF の名前>.png` (◯ は明るい赤．白黒で刷っても黒い線と見分けられる)，元の画像は `out/review/bumps_backup/` に残る．
+   **ユーザに見せる前に前後の画像を確かめる**．字を囲む大きな ◯ と取り違えないよう，「出っ張りは小さく囲む」と伝える (PDF の見出しにも書かれる)．
+   出っ張りを形だけで自動で見つける方法 (線の芯の短い枝・T 字の飛び出し・見本の書体に無い線の端) は試したが，
+   正しい線の端と見分けられず，誤検出が数百か所出たので入れていない．
    固定した字は `out/cells/approved/` から消せば，次の `compose.py` で組み直される．
 4. 結果は `data/eval/` に残る．**評価が済んだ PDF は消してよい** (ユーザが書いた手書きの PDF は残す)．
 
@@ -186,6 +192,27 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/review.py read review.pdf         # 印を
    × の字は `data/ml_skip.txt` に足して候補を消す．`status.py` の印は「AI 候補」．
 4. 線は本物より均一で整いすぎる (手書きの強弱・かすれは出ない)．本文に混ぜて浮かないかを `sample.py` で見てもらう．
 
+## 7.6 残りの字を代わりのフォントで補う (任意)
+
+書いていない・組めない・AI の候補も無い字を，代わりのフォント (既定は見本のフォント) から**手書きの大きさ・位置・線の太さで**作る．
+形は代わりのフォントのまま (手書きの癖や傾きは出ない) だが，手書きの字に混ぜても大きさと太さで浮かない．
+フォントに無い字を書き込み側が別のフォントで書くより，そろって見える．
+
+```
+python -I ${CLAUDE_SKILL_DIR}/scripts/fill_fallback.py                     # 常用漢字・JIS 第 1 水準・かなのうち，無い字を out/cells/fallback/ へ
+python -I ${CLAUDE_SKILL_DIR}/scripts/fill_fallback.py --set joyo,jis1,jis2,kana   # JIS 第 2 水準も
+python -I ${CLAUDE_SKILL_DIR}/scripts/fill_fallback.py --chars "藪鬱"        # 字を指定 (書いた字があっても作る)
+```
+
+- かなと漢字で別々に，書いた字 (10 字以上) と代わりのフォントの同じ字の**墨の重心と広がり**を比べ，倍率と位置を 1 つずつ決める．
+  字ごとに枠へ合わせないので，「一」と「鬱」の大きさの違いは代わりのフォントのまま残る．
+  墨の枠 (端の点) ではなく広がり (座標の散らばり) で測るのは，手書きの長い払いで大きさを見誤らないため (枠で合わせると代わりの字が大きくなった)．
+- 線の太さは書いた字の中央値に合わせる (灰色で描いてしきい値を選び，足りなければ縁を削るか太らせる)．
+- 英数・記号は作らない (英数は字ごとの幅と余白が要るため)．
+- `trace_font.py` はいちばん弱い段として入れる (`--no-fallback` で外す)．後で書いた字・固定した字があればそちらが入る．
+  `status.py` の形は「代わり」．大きさの寄せ (4 節) の対象にはしない．
+- 字を書き足したら回し直す必要は無い (書いた字が上に重なる)．書いた字の大きさや線が変わったときだけ回し直す．
+
 ## 8. 手で書く字を足す (追加の段)
 
 組み立てより書くほうが速い・確かな字を，追加の段のテンプレートにする．
@@ -203,8 +230,28 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/ingest.py --stage extra1 --scan <届いた
   書かなかった字 (ほぼ使わない字) は `data/skip.txt` に入れると，以後どの選び方でも出てこない．
 - 書いた字は，その字の組み立てより優先してフォントに入る．書いた字は部品の出どころにもなるので，`ingest.py` は組み立ても回し直す．
   組み直して新しく組めた字は `review.py pending` に出るので，7 の評価に回す．
-- フォントは弱い順に重ねる: 組み立て (未評価) → 固定した字 → 書いた字．未評価の組み立ての字を入れたくなければ `trace_font.py --no-pending`．
+- フォントは弱い順に重ねる: 代わりのフォントから作った字 (7.6) → 組み立て (未評価) → 固定した字 → 書いた字．未評価の組み立ての字を入れたくなければ `trace_font.py --no-pending`，代わりの字は `--no-fallback`．
+  評価で外した組み立ての字 (`data/compose_skip.txt`) は，画像が残っていても入れない (別の一覧を使うときは `--skip-composed <ファイル>`)．
 - **書いた字も点検する**: ゴミ (浮いた点)・突き抜け (枠の端で切れた線)・離れ (本体から離れた画) を `out/qa/` の一覧とフォントの試し刷りで見る．
+
+## 8.5 異体を書く (任意．同じ字が並んでも形が変わるように)
+
+文面によく出る字 (かなの「の」「は」「る」など) は，同じ形が何度も並んで手書きらしさが消える．よく出る字だけ 2〜3 通り書き足す．
+
+```
+python -I ${CLAUDE_SKILL_DIR}/scripts/plan_variants.py --freq-text <資料のファイルかフォルダ> --top 60 --copies 2
+python -I ${CLAUDE_SKILL_DIR}/scripts/make_template.py --stage alt1
+python -I ${CLAUDE_SKILL_DIR}/scripts/make_template.py --stage alt2
+```
+
+- 資料は**フォントで書く予定の文面** (朱書きの指摘など)．学生の文を引用した列などは除いてから渡す．
+- 選ぶのは，すでに書いた字のあるかな・漢字だけ．報告の割合 (資料のかな・漢字のうち選んだ字が占める分) を伝える．60 字で 6 割を超えることが多い．
+- 取り込みは追加の段と同じ (`extract_cells.py --stage alt1`)．**異体の段 (`alt*`) は書いた字の段に数えない**ので，1 つ目の形を上書きしない．
+- `trace_font.py` は異体を**私用領域 (U+E000 から順)** に入れ，フォントの横に `<フォント名>_variants.json` ({字: [異体の字…]}) を書く
+  (`--no-variants` で外す)．字の符号 (例: 「の」) は 1 つ目の形のまま．
+- 使うのは**書き込む側**: 同じ字が出るたびに，1 つ目の形と表の異体を順に (または無作為に) 選んで私用領域の符号で書く．
+  PyMuPDF の `insert_text` などは OpenType の自動の切り替え (`calt`・`rand`) を使わないため，フォントの中だけでは切り替わらない．
+  ふつうの文書 (Word など) では 1 つ目の形だけが出る．
 
 ## 進め方の注意 (試作で分かったこと)
 
@@ -221,11 +268,12 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/ingest.py --stage extra1 --scan <届いた
 
 ## スクリプト
 
-- 文字表とテンプレート: `chars.py`・`make_template.py`・`plan_write.py` (追加の段の字)・`make_parts_template.py`
+- 文字表とテンプレート: `chars.py`・`make_template.py`・`plan_write.py` (追加の段の字)・`make_parts_template.py`・`plan_variants.py` (異体の段の字)
 - 取り込みと状態: `ingest.py` (取り込みからフォントまで 1 本)・`status.py` (字ごとの状態)
 - 切り出しとフォント: `extract_cells.py`・`trace_font.py`・`polish_font.py`・`sample.py`
 - 組み立てと評価: `fetch_data.py`・`compose.py`・`composelib.py`・`review.py`・`eval_compose.py`
 - AI の候補 (任意): `ml_generate.py` (MX-Font．別の環境で動かす．MX-Font 本体と重みは含まない)
+- 残りの字を補う (任意): `fill_fallback.py` (代わりのフォントの字を手書きの大きさ・位置・線の太さで)
 - 共通・試験: `common.py`・`make_fake.py` (試験用の偽の筆跡)
 
 `data/joyo.txt` は常用漢字 2,140 字 (Unicode の Unihan データベースの `kJoyoKanji`)．

@@ -39,6 +39,7 @@ ASCENT, DESCENT = 880, -120
 SIZE_OUT = 0.25     # 大きさ (外接枠の長いほうの辺) が中央値の ±25% を超えたら外れ
 POS_OUT = 120       # 中心が中央値から 120 単位 (字の幅の 12%) を超えてずれたら外れ
 MIN_CLASS = 10      # 中央値を出すのに要る字数
+VARIANT_PUA = 0xE000  # 異体を割り当てる私用領域の最初の符号
 SMALL_KANA = set("ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ")
 
 # 和文の基準線 (BASE 表)．仮想ボディの下端 (ideo) は DESCENT と同じ．
@@ -304,25 +305,45 @@ def main():
     ap.add_argument("--no-pending", action="store_true", help="評価していない組み立ての字 (out/cells/composed) を入れない")
     ap.add_argument("--upscale", type=int, default=2, help="輪郭にする前に字の画像を何倍にするか (1 で拡大しない)")
     ap.add_argument("--no-normalize", action="store_true", help="大きさ・位置の外れた字を寄せない")
+    ap.add_argument("--no-fallback", action="store_true", help="代わりのフォントから作った字 (out/cells/fallback．fill_fallback.py) を入れない")
+    ap.add_argument("--skip-composed", default=str(ROOT / "data" / "compose_skip.txt"),
+                    help="この一覧の字は組み立ての字 (out/cells/composed) を入れない (既定: 評価で外した字 data/compose_skip.txt)")
+    ap.add_argument("--no-variants", action="store_true", help="異体 (段 alt*) を入れない")
     a = ap.parse_args()
+    sp = Path(a.skip_composed)
+    skip_composed = {c for c in sp.read_text(encoding="utf-8") if not c.isspace()} if sp.exists() else set()
     global UP
     UP = max(1, a.upscale)
     layout = json.loads((ROOT / "data" / "layout.json").read_text(encoding="utf-8"))
-    stages = [s for s in layout if not s.startswith("parts")]   # 書いた字の段 (layout.json の順．部品の段 parts* を除く)
+    stages = [s for s in layout if not s.startswith(("parts", "alt"))]   # 書いた字の段 (layout.json の順．部品の段 parts* と異体の段 alt* を除く)
     baseline_mm = layout[stages[0]]["baseline"]
     box_h_mm = layout[stages[0]]["box"][1]
 
-    # 弱い順に重ねる: 組み立てた字 (未評価) → 評価で固定した字 → 書いた字 (後の段が先の段を上書き)
-    order_dirs = ([] if a.no_pending else ["composed"]) + ["approved"] + stages
+    # 弱い順に重ねる: 代わりのフォントから作った字 → 組み立てた字 (未評価) → 評価で固定した字 → 書いた字 (後の段が先の段を上書き)
+    order_dirs = ([] if a.no_fallback else ["fallback"]) + ([] if a.no_pending else ["composed"]) + ["approved"] + stages
     cell_files, written = {}, set()
     for stage in order_dirs:
         for f in sorted((ROOT / "out" / "cells" / stage).glob("U+*.bmp")):
             cp_ = int(f.stem[2:], 16)
+            if stage == "composed" and chr(cp_) in skip_composed:
+                continue
             cell_files[cp_] = f
             if stage in stages:
                 written.add(cp_)
             else:
                 written.discard(cp_)   # 後から重ねた組み立て・固定の字は寄せない
+    # 異体 (段 alt*．plan_variants.py): 私用領域 (U+E000 から順) に割り当て，<出力>_variants.json に {字: [異体の符号…]} を書く．
+    # PyMuPDF などは OpenType の自動の切り替えを使わないので，書き込む側がこの表で形を選ぶ
+    variants, var_names, pua = {}, {}, VARIANT_PUA
+    for stage in [s for s in layout if s.startswith("alt")] if not a.no_variants else []:
+        for f in sorted((ROOT / "out" / "cells" / stage).glob("U+*.bmp")):
+            base = int(f.stem[2:], 16)
+            if base not in cell_files:   # 1 つ目の形が無い字の異体は入れない
+                continue
+            cell_files[pua] = f
+            var_names[pua] = f"uni{base:04X}.{stage}" if base <= 0xFFFF else f"u{base:X}.{stage}"
+            variants.setdefault(chr(base), []).append(chr(pua))
+            pua += 1
     glyphs, metrics, cmap = {}, {}, {}
     order = [".notdef", "space", "uni3000"]
     # .notdef: 枠
@@ -382,7 +403,7 @@ def main():
         else:
             dx, adv = 0, 1000
         g = make_glyph(contours, baseline_mm, shift_y, dx, flip, norm)
-        name = f"uni{cp:04X}" if cp <= 0xFFFF else f"u{cp:X}"
+        name = var_names.get(cp) or (f"uni{cp:04X}" if cp <= 0xFFFF else f"u{cp:X}")
         glyphs[name] = g
         lsb = int(min(x for x, _ in g.coordinates)) if len(g.coordinates) else 0
         metrics[name] = (adv, lsb)
@@ -406,6 +427,12 @@ def main():
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     fb.save(a.out)
     print(f"グリフ {ok} 字を書き出し → {a.out}．失敗 {len(fail)} 字 {''.join(fail)}")
+    vj = Path(a.out).with_name(Path(a.out).stem + "_variants.json")
+    if variants:
+        vj.write_text(json.dumps(variants, ensure_ascii=False), encoding="utf-8")
+        print(f"異体 {sum(map(len, variants.values()))} 個 ({len(variants)} 字) を U+{VARIANT_PUA:04X} から割り当てた → {vj.name}")
+    elif vj.exists():
+        vj.unlink()
     if not a.no_normalize:
         moved = [c for c in sorted(plan) if moves(plan[c])]
         check = [c for c in sorted(plan) if not moves(plan[c])]

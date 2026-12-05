@@ -101,6 +101,26 @@ class PipelineTest(unittest.TestCase):
             # 補助線を消したテンプレートも作れる
             r = run("make_template.py", d, "--no-guides")
             self.assertEqual(r.returncode, 0, r.stderr)
+            # 異体の段 (alt1): 1 つ目の形を上書きせず，私用領域に入り，表 (_variants.json) が出る
+            import json
+            lay_p = os.path.join(d, "data", "layout.json")
+            with open(lay_p, encoding="utf-8") as fh:
+                lay = json.load(fh)
+            lay["alt1"] = dict(lay["stage1"])
+            with open(lay_p, "w", encoding="utf-8") as fh:
+                json.dump(lay, fh, ensure_ascii=False)
+            src = os.path.join(d, "out", "cells", "stage1")
+            name = sorted(os.listdir(src))[0]
+            ch = chr(int(name[2:-4], 16))
+            os.makedirs(os.path.join(d, "out", "cells", "alt1"))
+            shutil.copyfile(os.path.join(src, name), os.path.join(d, "out", "cells", "alt1", name))
+            r = run("trace_font.py", d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(d, "out", "MyHand_variants.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), {ch: [chr(0xE000)]})
+            cmap = TTFont(ttf).getBestCmap()
+            self.assertEqual(cmap[0xE000], f"uni{ord(ch):04X}.alt1")
+            self.assertEqual(cmap[ord(ch)], f"uni{ord(ch):04X}")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -272,6 +292,102 @@ class ComposeTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(d, "data", "compose_skip.txt")))   # 組み立ての「外した」には足さない
         r = run("status.py", d, "--chars", cells[2]["ch"])
         self.assertIn("AI 候補", r.stdout)
+
+    def test_review_bump_marks(self):
+        """小さな ◯ (出っ張りの印) は，その字を使えるとし，◯ の中の細い突起だけを削ってから固定する．"""
+        import json
+        import math
+        import cv2
+        import numpy as np
+        import pymupdf
+        d = self.d
+        ml = os.path.join(d, "out", "cells", "ml")
+        os.makedirs(ml)
+        ink = np.zeros((300, 270), np.uint8)
+        cv2.line(ink, (40, 150), (230, 150), 1, 12)    # 横線
+        cv2.line(ink, (135, 40), (135, 150), 1, 12)    # 縦線 (横線で止まる)
+        cv2.line(ink, (135, 150), (135, 175), 1, 4)    # 横線の下へ出た細い突起 (消したい)
+        for ch in "呆杲":
+            cv2.imencode(".bmp", np.where(ink > 0, 0, 255).astype(np.uint8))[1].tofile(os.path.join(ml, f"U+{ord(ch):04X}.bmp"))
+        r = run("review.py", d, "pdf", "--source", "ml", "--out", "ml.pdf", "--mark", "ng")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(d, "ml.json"), encoding="utf-8") as f:
+            cells = json.load(f)["cells"]
+        doc = pymupdf.open(os.path.join(d, "ml.pdf"))
+        c = cells[0]
+        mm = 72 / 25.4
+        s = 19 * mm * 114 / 120 / 300   # 画像 1 px あたりの pt (高さで決まる)
+        ox = c["rect"][0] + 2 * mm + (19 * mm - 270 * s) / 2
+        oy = c["rect"][1] + 2 * mm
+        cx, cy, rr = ox + 135 * s, oy + 168 * s, 3 * mm   # 突起を囲む差し渡し 6 mm の丸
+        doc[0].add_ink_annot([[(cx + rr * math.cos(t / 20 * 6.0), cy + rr * math.sin(t / 20 * 6.0)) for t in range(21)]])
+        doc.saveIncr()
+        doc.close()
+        r = run("review.py", d, "read", "ml.pdf")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("出っ張りを削った字 1 字", r.stdout)
+        appr = os.path.join(d, "out", "cells", "approved")
+        self.assertEqual(sorted(os.listdir(appr)), sorted(f"U+{ord(ch):04X}.bmp" for ch in "呆杲"))   # --mark ng: 印なしと出っ張りだけは使える
+        got = cv2.imdecode(np.fromfile(os.path.join(appr, f"U+{ord(c['ch']):04X}.bmp"), np.uint8), 0) < 128
+        self.assertFalse(got[165:178, 130:141].any())   # 突起は消えた
+        self.assertTrue(got[150, 60] and got[100, 135])   # 横線と縦線は残る
+        other = [x for x in cells if x["ch"] != c["ch"]][0]
+        got2 = cv2.imdecode(np.fromfile(os.path.join(appr, f"U+{ord(other['ch']):04X}.bmp"), np.uint8), 0) < 128
+        self.assertTrue(got2[165:178, 130:141].any())   # 印の無い字はそのまま
+        self.assertTrue(os.path.exists(os.path.join(d, "out", "review", "bumps_ml.png")))
+        self.assertTrue(os.path.exists(os.path.join(d, "out", "review", "bumps_backup", f"U+{ord(c['ch']):04X}.bmp")))
+
+    def test_plan_variants_and_alt_stage_is_not_written(self):
+        """plan_variants: 資料によく出る書いた字を選んで data/alt1・alt2 に．異体の段は書いた字の段に数えない．"""
+        d = self.d
+        txt = os.path.join(d, "memo.txt")
+        with open(txt, "w", encoding="utf-8") as f:
+            f.write("林林林林明明明木木口。ーっ龍龍龍龍龍")   # 龍は書いていないので選ばない
+        r = run("plan_variants.py", d, "--freq-text", txt, "--top", "2", "--copies", "2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(read(d, "data/alt1.txt"), ["林", "明"])
+        self.assertEqual(read(d, "data/alt2.txt"), ["林", "明"])
+        r = run("make_template.py", d, "--stage", "alt1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = run("status.py", d, "--summary")
+        self.assertNotIn("alt1", r.stdout)   # 書いた字の段に数えない
+
+    def test_fill_fallback_matches_written_geometry(self):
+        """fill_fallback: 書いた字の大きさ・位置・線の太さを種類ごとに測り，代わりのフォントの字をそれに合わせて作る．"""
+        import json
+        import cv2
+        import numpy as np
+        from PIL import Image, ImageDraw, ImageFont
+        common = _load("common.py")
+        ff = _load("fill_fallback.py")
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "data"))
+        with open(os.path.join(d, "data", "layout.json"), "w", encoding="utf-8") as f:
+            json.dump({"stage1": {}}, f)
+        cells = os.path.join(d, "out", "cells", "stage1")
+        os.makedirs(cells)
+        fp = common.find_jp_font()
+        font = ImageFont.truetype(fp, round(ff.EM * 0.2))
+        for ch in "山川木林森田町村花草空":   # 見本の書体を 0.2 倍・(30, 230) に置き，太らせたものを「書いた字」の代わりにする
+            img = Image.new("L", (270, 300), 255)
+            ImageDraw.Draw(img).text((30, 230), ch, font=font, fill=0, anchor="ls")
+            ink = cv2.dilate((np.array(img) < 128).astype(np.uint8), np.ones((5, 5), np.uint8))
+            cv2.imencode(".bmp", np.where(ink > 0, 0, 255).astype(np.uint8))[1].tofile(os.path.join(cells, f"U+{ord(ch):04X}.bmp"))
+        r = run("fill_fallback.py", d, "--chars", "森林竹")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("kanji: 書いた字 11 字", r.stdout)
+        s = float(r.stdout.split("倍率 ")[1].split("・")[0])
+        self.assertAlmostEqual(s, 0.2, delta=0.01)
+        out = os.path.join(d, "out", "cells", "fallback")
+        self.assertEqual(sorted(os.listdir(out)), sorted(f"U+{ord(c):04X}.bmp" for c in "森林竹"))   # --chars は書いた字も作る
+        want = cv2.imdecode(np.fromfile(os.path.join(cells, f"U+{ord('森'):04X}.bmp"), np.uint8), 0) < 128
+        got = cv2.imdecode(np.fromfile(os.path.join(out, f"U+{ord('森'):04X}.bmp"), np.uint8), 0) < 128
+        for a, b in zip(ff.ink_box(want), ff.ink_box(got)):
+            self.assertLessEqual(abs(int(a) - int(b)), 4)   # 大きさと位置がそろう
+        self.assertAlmostEqual(ff.stroke(got), ff.stroke(want), delta=1.5)   # 線の太さもそろう
+        r = run("fill_fallback.py", d, "--set", "kana")   # かなの書いた字が無ければかなは作らない
+        self.assertIn("作らなかった字", r.stdout)
 
     def test_ml_post_matches_written_geometry(self):
         """ml_generate.post: 128px の出力を，書いた字の大きさ・中心・線の太さに合わせ，隅の点を消す．"""
