@@ -334,13 +334,17 @@ def main():
                 written.discard(cp_)   # 後から重ねた組み立て・固定の字は寄せない
     # 異体 (段 alt*．plan_variants.py): 私用領域 (U+E000 から順) に割り当て，<出力>_variants.json に {字: [異体の符号…]} を書く．
     # PyMuPDF などは OpenType の自動の切り替えを使わないので，書き込む側がこの表で形を選ぶ
-    variants, var_names, pua = {}, {}, VARIANT_PUA
-    for stage in [s for s in layout if s.startswith("alt")] if not a.no_variants else []:
+    # 段は layout の alt* と，テンプレートを使わない out/cells/alt* (ml_generate.py --variant の alt_ml など)
+    variants, var_names, base_of, pua = {}, {}, {}, VARIANT_PUA
+    alt_stages = [s for s in layout if s.startswith("alt")]
+    alt_stages += sorted(d.name for d in (ROOT / "out" / "cells").glob("alt*") if d.is_dir() and d.name not in alt_stages)
+    for stage in alt_stages if not a.no_variants else []:
         for f in sorted((ROOT / "out" / "cells" / stage).glob("U+*.bmp")):
             base = int(f.stem[2:], 16)
             if base not in cell_files:   # 1 つ目の形が無い字の異体は入れない
                 continue
             cell_files[pua] = f
+            base_of[pua] = base   # 字の幅・高さの扱いは元の字に従う (英数の異体も英数として組む)
             var_names[pua] = f"uni{base:04X}.{stage}" if base <= 0xFFFF else f"u{base:X}.{stage}"
             variants.setdefault(chr(base), []).append(chr(pua))
             pua += 1
@@ -371,6 +375,7 @@ def main():
         traced[cp] = contours
 
     def shift_of(cp):
+        cp = base_of.get(cp, cp)
         return 0 if 0x21 <= cp <= 0x7E else CJK_CENTER - (box_h_mm / 2 - baseline_mm) * UNITS_PER_MM
 
     # 2. 書いた字の大きさ・位置を測り，外れた字の寄せ方を決める
@@ -391,7 +396,7 @@ def main():
 
     # 3. 字形にする
     for cp, contours in sorted(traced.items()):
-        ascii_ = 0x21 <= cp <= 0x7E
+        ascii_ = 0x21 <= base_of.get(cp, cp) <= 0x7E
         shift_y = shift_of(cp)
         flip = contour_orientation_is_ccw(contours, baseline_mm, shift_y)
         p = plan.get(cp)

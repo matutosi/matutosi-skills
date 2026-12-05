@@ -121,6 +121,14 @@ class PipelineTest(unittest.TestCase):
             cmap = TTFont(ttf).getBestCmap()
             self.assertEqual(cmap[0xE000], f"uni{ord(ch):04X}.alt1")
             self.assertEqual(cmap[ord(ch)], f"uni{ord(ch):04X}")
+            # layout に無い out/cells/alt_ml (ml_generate.py --variant の置き場) も異体として読む
+            os.makedirs(os.path.join(d, "out", "cells", "alt_ml"))
+            shutil.copyfile(os.path.join(src, name), os.path.join(d, "out", "cells", "alt_ml", name))
+            r = run("trace_font.py", d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(d, "out", "MyHand_variants.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), {ch: [chr(0xE000), chr(0xE001)]})
+            self.assertEqual(TTFont(ttf).getBestCmap()[0xE001], f"uni{ord(ch):04X}.alt_ml")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
