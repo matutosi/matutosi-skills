@@ -31,6 +31,12 @@ for g in f.glyphs():
     g.correctDirection()
     n += 1
     cp = g.unicode
+    name = g.glyphname
+    if "." in name and name.startswith("uni"):   # 異体 (uni0041.alt1 など): 元の字に従う (英数の異体は詰めない)
+        try:
+            cp = int(name[3:].split(".")[0], 16)
+        except ValueError:
+            pass
     if a.tight and cp > 0x7E:
         xmin, ymin, xmax, ymax = g.boundingBox()
         if xmax > xmin:

@@ -5,6 +5,8 @@
 - 出力は 128px なので，灰色のまま拡大してから 2 値にし，線の太さ・大きさ・位置を書いた漢字の中央値に合わせる．
 - 出力: out/cells/ml/U+XXXX.bmp (候補．フォントには入らない)．review.py --source ml で評価し，◯ の字だけを固定する．
 - 作る字の既定は「外した」(組み立てが使えなかった字) と「書く候補」．書いた字・固定した字は作らない．
+- --variant: 書いた字の**異体**を作る (かな・英数・よく使う漢字など．--chars で字を指定)．大きさと位置は
+  その字の書いた形 (1 つ目の形) に合わせ，out/cells/alt_ml/ に書く (異体の段．trace_font.py が私用領域に入れる)．
 - MX-Font は https://github.com/clovaai/mxfont (MIT．学習済みの重み generator.pth を含む)．
   torch・torchvision・sconf などはそのリポジトリの手順で入れる．GPU が無くても動く (遅い)．
 """
@@ -63,6 +65,25 @@ def written_kanji():
             if is_kanji(ch):
                 out[ch] = p
     return out
+
+
+def written_all():
+    """{字: 画像のパス} (漢字に限らない．後の段が優先)．"""
+    out = {}
+    for s in K.written_stages():
+        for p in sorted((K.CELLS / s).glob("U+*.bmp")):
+            out[chr(int(p.stem[2:], 16))] = p
+    return out
+
+
+def own_stats(path, stroke_w):
+    """書いた字 1 字の大きさ・中心 (異体をその字と同じ大きさ・位置に置く)．線の太さは書いた漢字の中央値．"""
+    ink = K.read_bmp(path)
+    b = ink_box(ink)
+    if not b:
+        return None
+    x0, y0, x1, y1 = b
+    return dict(shape=ink.shape, size=float(max(x1 - x0, y1 - y0)), cx=(x0 + x1) / 2, cy=(y0 + y1) / 2, stroke=stroke_w)
 
 
 def written_stats(paths):
@@ -166,7 +187,11 @@ def main():
     ap.add_argument("--refs", type=int, default=8, help="書きぶりの見本にする書いた漢字の数 (4 で足りる．多くてもほぼ変わらない)")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--weights", help="重みのファイル (既定: <mxfont>/generator.pth)")
+    ap.add_argument("--variant", action="store_true",
+                    help="書いた字の異体を作る (--chars の字．書いた形と同じ大きさ・位置で out/cells/alt_ml/ へ)")
     a = ap.parse_args()
+    if a.variant and not (a.chars or a.chars_file):
+        raise SystemExit("--variant には --chars か --chars-file で字を指定する")
 
     repo = Path(a.mxfont).resolve()
     sys.path.insert(0, str(repo))
@@ -182,6 +207,12 @@ def main():
     if len(written) < a.refs:
         raise SystemExit(f"書いた漢字が {len(written)} 字しか無い (見本に {a.refs} 字要る)")
     chars = targets(a, written)
+    own = written_all() if a.variant else {}
+    if a.variant:
+        no_base = [c for c in chars if c not in own]
+        chars = [c for c in chars if c in own]
+        if no_base:
+            print(f"書いた形が無いので異体を作らない字 {len(no_base)}: {''.join(no_base)}")
     if not chars:
         print("作る字が無い (外した字・書く候補が無いか，すべて書いた・固定した)")
         return
@@ -207,7 +238,8 @@ def main():
     gen.eval()
     refs = torch.stack([tf(to_ref(written[c], long_side, cy_frac)) for c in refs_ch])
 
-    out_dir = K.CELLS / "ml"
+    stage = "alt_ml" if a.variant else "ml"
+    out_dir = K.CELLS / stage
     out_dir.mkdir(parents=True, exist_ok=True)
     made, fail = [], []
     with torch.no_grad():
@@ -220,14 +252,14 @@ def main():
                 arr = ((img.squeeze(0).clamp(-1, 1) + 1) / 2 * 255).byte().cpu().numpy()
                 arr[:2, :] = arr[-2:, :] = 255   # 縁 2px を白に (MX-Font の refine と同じ)
                 arr[:, :2] = arr[:, -2:] = 255
-                ink = post(arr, st)
+                ink = post(arr, own_stats(own[c], st["stroke"]) if a.variant else st)
                 if ink is None:
                     fail.append(c)
                     continue
                 img_out = np.where(ink > 0, 0, 255).astype(np.uint8)
-                cv2.imencode(".bmp", img_out)[1].tofile(str(K.cell_path("ml", c)))
+                cv2.imencode(".bmp", img_out)[1].tofile(str(K.cell_path(stage, c)))
                 made.append(c)
-    print(f"MX-Font ({dev}) で候補を {len(made)} 字作った → out/cells/ml/．見本: {''.join(refs_ch)}")
+    print(f"MX-Font ({dev}) で{'異体' if a.variant else '候補'}を {len(made)} 字作った → out/cells/{stage}/．見本: {''.join(refs_ch)}")
     if fail:
         print(f"作れなかった字 {len(fail)}: {''.join(fail)}")
     print("評価: review.py pdf --source ml --out out/review/ml.pdf → ◯/× → review.py read out/review/ml.pdf")
