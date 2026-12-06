@@ -118,6 +118,54 @@ def parse_potrace_svg(svg: str):
     return contours
 
 
+def stroke_contours(jpath: Path):
+    """ペンの線のデータ (out/strokes/<段>/U+XXXX.json．extract_cells.py が書く) から，画像と potrace を通さずに輪郭を作る．
+    線を一定の太さ (ペンの太さ) の丸い筆にして重ね，potrace と同じ形式の輪郭 (座標は画素 x 10 x UP，y は下から上) で返す．"""
+    import json as _json
+    from shapely.geometry import LineString, Point
+    from shapely.geometry.polygon import orient
+    from shapely.ops import unary_union
+    d = _json.loads(jpath.read_text(encoding="utf-8"))
+    w, h = float(d["w"]), int(d["h"])
+    geoms = []
+    for pts in d["strokes"]:
+        a = np.array(pts, float)
+        for _ in range(2 if len(a) >= 5 else 0):   # 手の震えを均す (端の点は動かさない)
+            b = a.copy()
+            b[1:-1] = (a[:-2] + 2 * a[1:-1] + a[2:]) / 4
+            a = b
+        geoms.append(Point(a[0]).buffer(w / 2, quad_segs=8) if len(a) == 1 else LineString(a).buffer(w / 2, quad_segs=8))
+    if not geoms:
+        return []
+    u = unary_union(geoms).simplify(0.25)
+    polys = [u] if u.geom_type == "Polygon" else list(getattr(u, "geoms", []))
+
+    def pt(q):
+        return ((q[0] + PAD) * 10 * UP, (h + PAD - q[1]) * 10 * UP)
+    contours = []
+    for poly in polys:
+        if poly.is_empty:
+            continue
+        poly = orient(poly, 1.0)   # 外側と穴で向きを逆に (塗りつぶしの規則のため)
+        for ring in [poly.exterior, *poly.interiors]:
+            q = list(ring.coords)[:-1]
+            if len(q) < 3:
+                continue
+            contours.append([("M", pt(q[0]))] + [("L", pt(x)) for x in q[1:]] + [("Z", None)])
+    return contours
+
+
+def strokes_for(f: Path):
+    """セルの画像 f に対応する，画像より新しい線のデータの輪郭 (無い・古いときは None)．"""
+    j = ROOT / "out" / "strokes" / f.parent.name / (f.stem + ".json")
+    if not j.exists() or j.stat().st_mtime < f.stat().st_mtime - 2:
+        return None
+    try:
+        return stroke_contours(j) or None
+    except Exception:
+        return None
+
+
 UP = 1   # main() が --upscale を入れる (potrace の座標を元の画素に戻す割り)
 
 
@@ -309,6 +357,8 @@ def main():
     ap.add_argument("--skip-composed", default=str(ROOT / "data" / "compose_skip.txt"),
                     help="この一覧の字は組み立ての字 (out/cells/composed) を入れない (既定: 評価で外した字 data/compose_skip.txt)")
     ap.add_argument("--no-variants", action="store_true", help="異体 (段 alt*) を入れない")
+    ap.add_argument("--from-strokes", action="store_true",
+                    help="ペンの線のデータ (out/strokes/．extract_cells.py が書く) がある字は，画像と potrace を通さず線から直接輪郭を作る (要 shapely)")
     a = ap.parse_args()
     sp = Path(a.skip_composed)
     skip_composed = {c for c in sp.read_text(encoding="utf-8") if not c.isspace()} if sp.exists() else set()
@@ -360,8 +410,14 @@ def main():
     cmap[0x20] = "space"; cmap[0xA0] = "space"; cmap[0x3000] = "uni3000"
 
     # 1. 輪郭にする (拡大してから potrace．小さな点を消す -t は面積なので倍率の 2 乗で)
-    ok, fail, traced = 0, [], {}
+    ok, fail, traced, from_strokes = 0, [], {}, 0
     for cp, f in sorted(cell_files.items()):
+        if a.from_strokes:
+            sc = strokes_for(f)
+            if sc:
+                traced[cp] = sc
+                from_strokes += 1
+                continue
         with tempfile.TemporaryDirectory() as td:
             src = prep_bitmap(f, UP, Path(td) / "up.bmp")
             svg_path = Path(td) / "g.svg"
@@ -426,12 +482,13 @@ def main():
                        "psName": f"{a.name}-Regular", "version": "Version 1.000"})
     # fsSelection: bit 6 REGULAR + bit 7 USE_TYPO_METRICS (行の高さを sTypo* で決める．和文では必須．版 4 以降)
     fb.setupOS2(version=4, fsSelection=0x00C0, sTypoAscender=ASCENT, sTypoDescender=DESCENT, sTypoLineGap=0,
-                usWinAscent=ASCENT + 120, usWinDescent=-DESCENT + 120, fsType=0, achVendID="MTUH")
+                usWinAscent=ASCENT + 120, usWinDescent=-DESCENT + 120, fsType=0, achVendID="MTUH",
+                ulCodePageRange1=(1 << 0) | (1 << 17))   # Latin 1 と 日本語 (JIS) に対応と宣言 (無いと Word は和文に別のフォントを使う)
     fb.setupPost()
     addOpenTypeFeaturesFromString(fb.font, BASE_FEA)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     fb.save(a.out)
-    print(f"グリフ {ok} 字を書き出し → {a.out}．失敗 {len(fail)} 字 {''.join(fail)}")
+    print(f"グリフ {ok} 字を書き出し → {a.out}．失敗 {len(fail)} 字 {''.join(fail)}" + (f"．線から直接 {from_strokes} 字" if a.from_strokes else ""))
     vj = Path(a.out).with_name(Path(a.out).stem + "_variants.json")
     if variants:
         vj.write_text(json.dumps(variants, ensure_ascii=False), encoding="utf-8")

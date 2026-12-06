@@ -94,6 +94,7 @@ class PipelineTest(unittest.TestCase):
             self.assertTrue(f["OS/2"].fsSelection & 0x80)
             self.assertGreaterEqual(f["OS/2"].version, 4)
             self.assertIn("BASE", f)
+            self.assertTrue(f["OS/2"].ulCodePageRange1 & (1 << 17))   # 日本語 (JIS) 対応の宣言 (無いと Word は和文に別のフォントを使う)
             axis = f["BASE"].table.HorizAxis
             self.assertEqual(axis.BaseTagList.BaselineTag, ["ideo", "romn"])
             # 大きさ・位置の寄せの一覧ができる (偽の筆跡では字が少なく，寄せる字は無くてよい)
@@ -129,6 +130,26 @@ class PipelineTest(unittest.TestCase):
             with open(os.path.join(d, "out", "MyHand_variants.json"), encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh), {ch: [chr(0xE000), chr(0xE001)]})
             self.assertEqual(TTFont(ttf).getBestCmap()[0xE001], f"uni{ord(ch):04X}.alt_ml")
+            # --from-strokes: 線のデータ (画像より新しいもの) がある字は，画像と potrace を通さず線から輪郭を作る
+            try:
+                import shapely  # noqa: F401
+            except ImportError:
+                shapely = None
+            if shapely:
+                import cv2
+                import numpy as np
+                img = cv2.imdecode(np.fromfile(os.path.join(src, name), np.uint8), 0)
+                sdir = os.path.join(d, "out", "strokes", "stage1")
+                os.makedirs(sdir)
+                with open(os.path.join(sdir, name[:-4] + ".json"), "w", encoding="utf-8") as fh:
+                    json.dump({"w": 10.0, "h": img.shape[0] - 8, "wd": img.shape[1] - 8,
+                               "strokes": [[[40, 60], [120, 70], [200, 60]], [[100, 30], [110, 120]]]}, fh)
+                r = run("trace_font.py", d, "--from-strokes")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("線から直接 1 字", r.stdout)
+                self.assertIn(f"uni{ord(ch):04X}", TTFont(ttf).getGlyphOrder())
+                r = run("trace_font.py", d)   # 付けなければ画像から (線のデータは使わない)
+                self.assertNotIn("線から直接", r.stdout)
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -359,6 +380,33 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         r = run("status.py", d, "--summary")
         self.assertNotIn("alt1", r.stdout)   # 書いた字の段に数えない
+
+    def test_check_stroke_flags_a_stage_with_different_pen(self):
+        """check_stroke.py: 段ごと・種類ごとの太さを基準 (書いた段の中央値) と比べ，ペンの違う段に「ずれ」を付ける．"""
+        import json
+        import cv2
+        import numpy as np
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "data"))
+        with open(os.path.join(d, "data", "layout.json"), "w", encoding="utf-8") as f:
+            json.dump({"stage1": {}, "stage2": {}}, f)
+
+        def put(stage, ch, width):
+            img = np.full((300, 300), 255, np.uint8)
+            cv2.line(img, (60, 70), (240, 70), 0, width)
+            cv2.line(img, (60, 150), (240, 150), 0, width)
+            cv2.line(img, (60, 230), (240, 230), 0, width)
+            os.makedirs(os.path.join(d, "out", "cells", stage), exist_ok=True)
+            cv2.imencode(".bmp", img)[1].tofile(os.path.join(d, "out", "cells", stage, f"U+{ord(ch):04X}.bmp"))
+        for i, ch in enumerate("山川木林森田町村花草空海"):
+            put("stage1", ch, 6)    # ふつうの太さ
+        for i, ch in enumerate("日月火水土金石竹"):
+            put("stage2", ch, 12)   # 太いペン
+        r = run("check_stroke.py", d, "--min", "8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("太さがずれた段: stage2 の漢字", r.stdout)
+        self.assertNotIn("stage1 の漢字", r.stdout.split("太さがずれた段:")[1])
 
     def test_fill_fallback_matches_written_geometry(self):
         """fill_fallback: 書いた字の大きさ・位置・線の太さを種類ごとに測り，代わりのフォントの字をそれに合わせて作る．"""
