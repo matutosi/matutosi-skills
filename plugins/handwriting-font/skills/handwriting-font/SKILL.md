@@ -15,7 +15,7 @@ description: 自分の筆跡から手書きフォント (TTF・OTF) を作るス
 
 ## 準備
 
-- Python 3.9 以降 (組み立ての `eval_compose.py` は 3.8 以降の構文を使う)．`pip install reportlab opencv-python numpy pymupdf fonttools pillow`
+- Python 3.9 以降 (組み立ての `eval_compose.py` は 3.8 以降の構文を使う)．`pip install reportlab opencv-python numpy pymupdf fonttools pillow` (`--from-strokes` を使うときは `shapely` も)
 - **`potrace`** (PATH に置く．Windows は `scoop install potrace`，Mac は `brew install potrace`，Linux は `apt install potrace`)．
 - 仕上げ (任意) に **FontForge** (`ffpython`．Windows は `scoop install fontforge`)．無くても TTF はできる．
 - 見本に使う日本語フォントは自動で探す．見つからなければ環境変数 `HANDFONT_SAMPLE_FONT` にフォントのパスを入れる．
@@ -93,6 +93,7 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/ingest.py --stage stage1 --scan <届いた
 python -I ${CLAUDE_SKILL_DIR}/scripts/status.py --summary        # 状態ごとの字数
 python -I ${CLAUDE_SKILL_DIR}/scripts/status.py --chars "字…"    # 字ごとの状態 (どの段の字か・固定か・未評価か)
 python -I ${CLAUDE_SKILL_DIR}/scripts/status.py --list 書く候補   # その状態の字
+python -I ${CLAUDE_SKILL_DIR}/scripts/check_stroke.py             # 線の太さを段ごと・種類ごとに点検 (書いた日やペンが違う段のずれ・極端に太い/細い字)
 ```
 
 ## 5. 仕上げ (任意) と確認
@@ -102,7 +103,10 @@ ffpython ${CLAUDE_SKILL_DIR}/scripts/polish_font.py --tight      # out/MyHand_ff
 python -I ${CLAUDE_SKILL_DIR}/scripts/sample.py --font out/MyHand_ff.ttf --text "手書きの確認|二行目" --out out/sample.png
 ```
 
+- **ペンの線から直接輪郭を作る** (`trace_font.py --from-strokes`．要 `shapely`): タブレットのペンで直接書いた (Ink 注釈) 字は，`extract_cells.py` が線の座標と太さを `out/strokes/<段>/U+XXXX.json` にも残す．`--from-strokes` を付けると，線のデータがある字は画像と potrace を通さず，線を一定の太さの丸い筆にして輪郭を作る (線が滑らかで，太さがそろい，字形のファイルも小さい)．太さは画像で実測した値に合わせるので，画像から作ったフォントと同じ太さになる．**画像より新しい線のデータだけを使う** (画像を取り込み直したときに古い線を使わない)．線のデータが無い字・古い字は，これまでどおり potrace．
+- **Word で使うとき**: OS/2 の `ulCodePageRange1` に日本語 (JIS) の対応を宣言してある (`trace_font.py`)．宣言が無いと，Word はかな・漢字に別のフォントを使い，英数字だけが手書きになる (実際に起きた)．Word は `palt` を自動では使わないので，**Word で詰めたいときは `polish_font.py --tight`** (`--palt` は InDesign・ブラウザ向け)．
 - `polish_font.py` は重なりの除去・点の整理・向きの修正をし，`--tight` でかな・漢字を可変幅 (字の幅 + 左右 80，最低 700) にする．字間は `--side`・`--min-adv` で調整．
+- **`--palt`** (`--tight` の代わり): 字の幅は全角 1000 のまま，詰めた形を OpenType の `palt` (プロポーショナル詰め) に入れる．縦書き・表・等幅の文書で崩れず，Word・InDesign・ブラウザでは「文字の間隔を詰める」(`palt`) を選ぶと詰まる．**`palt` を使わない書き込み (PyMuPDF の `insert_text` など) は全角幅のままになる**ので，1 字ずつ置く用途は `--tight`．どちらも同じ詰め方 (字の幅 + 左右 `--side`，最低 `--min-adv`)．
 - `sample.py` の `|` は改行．ユーザに見てもらい，字間・大きさ・読みにくい字を直す (その字を書き直して 4 をやり直す)．
 - インストールは TTF を右クリック → インストール．PDF に書き込むときは PyMuPDF でこのフォントを埋め込む．
 
@@ -276,7 +280,7 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/make_template.py --stage alt2
 ## スクリプト
 
 - 文字表とテンプレート: `chars.py`・`make_template.py`・`plan_write.py` (追加の段の字)・`make_parts_template.py`・`plan_variants.py` (異体の段の字)
-- 取り込みと状態: `ingest.py` (取り込みからフォントまで 1 本)・`status.py` (字ごとの状態)
+- 取り込みと状態: `ingest.py` (取り込みからフォントまで 1 本)・`status.py` (字ごとの状態)・`check_stroke.py` (線の太さの点検)
 - 切り出しとフォント: `extract_cells.py`・`trace_font.py`・`polish_font.py`・`sample.py`
 - 組み立てと評価: `fetch_data.py`・`compose.py`・`composelib.py`・`review.py`・`eval_compose.py`
 - AI の候補 (任意): `ml_generate.py` (MX-Font．別の環境で動かす．MX-Font 本体と重みは含まない)

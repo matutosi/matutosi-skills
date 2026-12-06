@@ -132,21 +132,26 @@ def vector_cell(mine, box_mm, k):
     W, H = round((x1 - x0) * k), round((y1 - y0) * k)
     img = np.zeros((H, W), np.uint8)
     if not mine:
-        return img, 1.0, 0
+        return img, 1.0, 0, None
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     scale = 1.0
     for mm, w in mine:   # 線の太さの半分と 0.2 mm の余裕も含めて枠に収める (端に接すると切れた線と見分けられない)
         dx = np.abs(mm[:, 0] - cx).max() + w / 2 + 0.2
         dy = np.abs(mm[:, 1] - cy).max() + w / 2 + 0.2
         scale = min(scale, (x1 - x0) / 2 / max(dx, 1e-6), (y1 - y0) / 2 / max(dy, 1e-6))
+    strokes, wpx = [], []
     for mm, w in mine:
         q = np.stack([(cx + (mm[:, 0] - cx) * scale - x0) * k, (cy + (mm[:, 1] - cy) * scale - y0) * k], axis=1)
         th = max(1, round(w * scale * k))
+        strokes.append([[round(float(x), 2), round(float(y), 2)] for x, y in q])
+        wpx.append(float(w * scale * k))
         if len(q) == 1:
             cv2.circle(img, tuple(np.round(q[0]).astype(int)), max(1, th // 2), 255, -1, lineType=cv2.LINE_AA)
         else:
             cv2.polylines(img, [np.round(q * 4).astype(np.int32)], False, 255, thickness=th, lineType=cv2.LINE_AA, shift=2)
-    return np.where(img >= 128, 255, 0).astype(np.uint8), scale, len(mine)
+    # 線のデータ (画像と同じ画素の座標．y は上から)．trace_font.py --from-strokes が画像を通さずに輪郭を作る
+    data = {"w": float(np.median(wpx)), "h": H, "wd": W, "strokes": strokes}
+    return np.where(img >= 128, 255, 0).astype(np.uint8), scale, len(mine), data
 
 
 def main():
@@ -246,6 +251,8 @@ def main_vector(a):
     out_qa.mkdir(parents=True, exist_ok=True)
     k = K_DPI / 25.4
     bw_mm, bh_mm = layout["box"]
+    out_strokes = ROOT / "out" / "strokes" / a.stage
+    out_strokes.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open(a.scan)
     written, empty, shrunk = 0, [], []
     for pi, page in enumerate(doc, 1):
@@ -258,7 +265,7 @@ def main_vector(a):
         assigned = assign_strokes(ink_strokes(page), boxes)
         sheet = np.full((layout["rows"] * 130, layout["cols"] * 130), 255, np.uint8)
         for ci, (cell, box) in enumerate(zip(cells, boxes)):
-            clean, scale, n = vector_cell(assigned[ci], box, k)
+            clean, scale, n, sdata = vector_cell(assigned[ci], box, k)
             r, c = cell["row"], cell["col"]
             sheet[r * 130 + 8:r * 130 + 122, c * 130 + 5:c * 130 + 125] = cv2.resize(255 - clean, (120, 114), interpolation=cv2.INTER_AREA)
             if int((clean > 0).sum()) < INK_MIN_PIXELS:
@@ -267,6 +274,11 @@ def main_vector(a):
             if scale < 0.999:
                 shrunk.append(f"{cell['ch']}{scale:.0%}")
             save_cell(out_cells, cell["ch"], clean)
+            cnts, _ = cv2.findContours((clean > 0).astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+            per = sum(cv2.arcLength(c, True) for c in cnts)
+            if per:   # 画像で実測した線の太さ (2 x 面積 / 輪郭の長さ)．描画の縁の太りを含め，画像から作るフォントと太さをそろえる
+                sdata["w"] = 2 * float((clean > 0).sum()) / per
+            (out_strokes / f"U+{ord(cell['ch']):04X}.json").write_text(json.dumps(sdata), encoding="utf-8")   # 画像より後に書く
             written += 1
         cv2.imencode(".png", sheet)[1].tofile(str(out_qa / f"{a.stage}_p{pi:02d}.png"))
     print(f"書き出し {written} 字 (ペンの線のデータから)．未記入の文字 {len(empty)} 字")
