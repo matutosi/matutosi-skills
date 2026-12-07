@@ -161,9 +161,36 @@ def strokes_for(f: Path):
     if not j.exists() or j.stat().st_mtime < f.stat().st_mtime - 2:
         return None
     try:
+        if strokes_match(j, f) < STROKES_IOU:   # 画像と合わない (画像から切り出した段・手直しした字) は potrace に戻す
+            return None
         return stroke_contours(j) or None
     except Exception:
         return None
+
+
+STROKES_IOU = 0.7   # 線を描き直した画像と，セルの画像の重なり (IoU) がこれ未満なら線のデータを使わない
+
+
+def strokes_match(jpath: Path, bmp: Path) -> float:
+    """線のデータ (jpath) を描き直した墨と，セルの画像 (bmp．4 画素の余白つき) の IoU．"""
+    import json as _json
+    d = _json.loads(jpath.read_text(encoding="utf-8"))
+    h, wd, w = int(d["h"]), int(d["wd"]), float(d["w"])
+    img = cv2.imdecode(np.fromfile(str(bmp), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    if img is None or img.shape != (h + 2 * PAD, wd + 2 * PAD):
+        return 0.0
+    ink = img[PAD:-PAD, PAD:-PAD] < 128
+    mine = np.zeros((h, wd), np.uint8)
+    th = max(1, round(w))
+    for pts in d["strokes"]:
+        q = np.round(np.array(pts) * 4).astype(np.int32)
+        if len(q) == 1:
+            cv2.circle(mine, tuple((q[0] // 4).tolist()), max(1, th // 2), 255, -1)
+        else:
+            cv2.polylines(mine, [q], False, 255, thickness=th, shift=2)
+    mine = mine > 0
+    union = int((mine | ink).sum())
+    return float((mine & ink).sum()) / union if union else 0.0
 
 
 UP = 1   # main() が --upscale を入れる (potrace の座標を元の画素に戻す割り)

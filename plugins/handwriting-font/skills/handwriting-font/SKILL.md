@@ -104,6 +104,8 @@ python -I ${CLAUDE_SKILL_DIR}/scripts/sample.py --font out/MyHand_ff.ttf --text 
 ```
 
 - **ペンの線から直接輪郭を作る** (`trace_font.py --from-strokes`．要 `shapely`): タブレットのペンで直接書いた (Ink 注釈) 字は，`extract_cells.py` が線の座標と太さを `out/strokes/<段>/U+XXXX.json` にも残す．`--from-strokes` を付けると，線のデータがある字は画像と potrace を通さず，線を一定の太さの丸い筆にして輪郭を作る (線が滑らかで，太さがそろい，字形のファイルも小さい)．太さは画像で実測した値に合わせるので，画像から作ったフォントと同じ太さになる．**画像より新しい線のデータだけを使う** (画像を取り込み直したときに古い線を使わない)．線のデータが無い字・古い字は，これまでどおり potrace．
+  - **すでに取り込んだ段に線のデータを足す**: `extract_cells.py --stage <段> --scan <PDF> --no-align --strokes-only` は，字の画像 (`out/cells/`) には触らず線のデータ (`out/strokes/`) だけを書く．
+  - **画像と合わない字は自動で potrace に戻る**: 線を描き直した墨とセルの画像の重なり (IoU) が 0.7 未満の字 (画像から切り出した段・手直しした字など) は線のデータを使わない．出力の「線から直接 N 字」で使った数が分かる．
 - **Word で使うとき**: OS/2 の `ulCodePageRange1` に日本語 (JIS) の対応を宣言してある (`trace_font.py`)．宣言が無いと，Word はかな・漢字に別のフォントを使い，英数字だけが手書きになる (実際に起きた)．Word は `palt` を自動では使わないので，**Word で詰めたいときは `polish_font.py --tight`** (`--palt` は InDesign・ブラウザ向け)．
 - `polish_font.py` は重なりの除去・点の整理・向きの修正をし，`--tight` でかな・漢字を可変幅 (字の幅 + 左右 80，最低 700) にする．字間は `--side`・`--min-adv` で調整．
 - **`--palt`** (`--tight` の代わり): 字の幅は全角 1000 のまま，詰めた形を OpenType の `palt` (プロポーショナル詰め) に入れる．縦書き・表・等幅の文書で崩れず，Word・InDesign・ブラウザでは「文字の間隔を詰める」(`palt`) を選ぶと詰まる．**`palt` を使わない書き込み (PyMuPDF の `insert_text` など) は全角幅のままになる**ので，1 字ずつ置く用途は `--tight`．どちらも同じ詰め方 (字の幅 + 左右 `--side`，最低 `--min-adv`)．

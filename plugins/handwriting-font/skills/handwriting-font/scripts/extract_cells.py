@@ -1,8 +1,10 @@
 """書いたテンプレートのスキャン (PDF か画像フォルダ) から，1 文字ずつの 2 値画像を切り出す．
-python -I extract_cells.py --stage stage1 --scan <scan.pdf | 画像フォルダ> [--dpi 400] [--no-align] [--raster]
+python -I extract_cells.py --stage stage1 --scan <scan.pdf | 画像フォルダ> [--dpi 400] [--no-align] [--raster] [--strokes-only]
 - テンプレートの PDF にタブレットのペンで直接書いた (Ink 注釈がある) ときは，自動で線のデータから描く．
   線の色を問わず，枠の外へ出た線の先も欠けない (はみ出す字は枠に収まるだけ縮める)．--raster で画像からの切り出しに戻す．
 --no-align: 画像から切り出すとき，四隅の印で位置を合わせない (ゆがみの無い PDF)．
+--strokes-only: ペンの線 (Ink 注釈) のある PDF から，線のデータ (out/strokes/) だけを書く．字の画像 (out/cells/) には触らない
+  (すでに取り込んだ段に，trace_font.py --from-strokes 用の線のデータを後から足すとき)．
 出力: out/cells/<stage>/U+XXXX.bmp (黒=インク)，out/qa/<stage>_pNN.png (確認用．切り出し結果の一覧)
 画像フォルダのときはファイル名の昇順がページ順．
 """
@@ -165,7 +167,11 @@ def main():
                     help="位置合わせをしない．テンプレートの PDF にタブレットのペンで直接書いた (Ink 注釈) ときに使う")
     ap.add_argument("--raster", action="store_true",
                     help="ペンの線 (Ink 注釈) のある PDF でも，線のデータではなく画像にしてから切り出す")
+    ap.add_argument("--strokes-only", action="store_true",
+                    help="線のデータ (out/strokes/) だけを書き，字の画像 (out/cells/) には触らない (ペンの線のある PDF のみ)")
     a = ap.parse_args()
+    if a.strokes_only and (a.raster or not has_ink(Path(a.scan))):
+        raise SystemExit("--strokes-only はペンの線 (Ink 注釈) のある PDF だけで使える (--raster とは同時に使えない)")
     if not a.raster and has_ink(Path(a.scan)):
         return main_vector(a)
     layout_all = json.loads((ROOT / "data" / "layout.json").read_text(encoding="utf-8"))
@@ -247,8 +253,9 @@ def main_vector(a):
     layout = json.loads((ROOT / "data" / "layout.json").read_text(encoding="utf-8"))[a.stage]
     out_cells = ROOT / "out" / "cells" / a.stage
     out_qa = ROOT / "out" / "qa"
-    out_cells.mkdir(parents=True, exist_ok=True)
-    out_qa.mkdir(parents=True, exist_ok=True)
+    if not a.strokes_only:
+        out_cells.mkdir(parents=True, exist_ok=True)
+        out_qa.mkdir(parents=True, exist_ok=True)
     k = K_DPI / 25.4
     bw_mm, bh_mm = layout["box"]
     out_strokes = ROOT / "out" / "strokes" / a.stage
@@ -273,15 +280,17 @@ def main_vector(a):
                 continue
             if scale < 0.999:
                 shrunk.append(f"{cell['ch']}{scale:.0%}")
-            save_cell(out_cells, cell["ch"], clean)
+            if not a.strokes_only:
+                save_cell(out_cells, cell["ch"], clean)
             cnts, _ = cv2.findContours((clean > 0).astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
             per = sum(cv2.arcLength(c, True) for c in cnts)
             if per:   # 画像で実測した線の太さ (2 x 面積 / 輪郭の長さ)．描画の縁の太りを含め，画像から作るフォントと太さをそろえる
                 sdata["w"] = 2 * float((clean > 0).sum()) / per
             (out_strokes / f"U+{ord(cell['ch']):04X}.json").write_text(json.dumps(sdata), encoding="utf-8")   # 画像より後に書く
             written += 1
-        cv2.imencode(".png", sheet)[1].tofile(str(out_qa / f"{a.stage}_p{pi:02d}.png"))
-    print(f"書き出し {written} 字 (ペンの線のデータから)．未記入の文字 {len(empty)} 字")
+        if not a.strokes_only:
+            cv2.imencode(".png", sheet)[1].tofile(str(out_qa / f"{a.stage}_p{pi:02d}.png"))
+    print(f"書き出し {written} 字 (ペンの線のデータから" + ("．線のデータだけ" if a.strokes_only else "") + f")．未記入の文字 {len(empty)} 字")
     if shrunk:
         print(f"枠からはみ出したので縮めた字 {len(shrunk)}: {' '.join(shrunk)}")
     if empty:

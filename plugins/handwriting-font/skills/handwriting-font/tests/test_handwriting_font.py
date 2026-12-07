@@ -138,16 +138,29 @@ class PipelineTest(unittest.TestCase):
             if shapely:
                 import cv2
                 import numpy as np
-                img = cv2.imdecode(np.fromfile(os.path.join(src, name), np.uint8), 0)
+                # 線から直接輪郭を作る．線を描いた画像 (4 画素の余白つき) を用意し，json は同じ線．画像と合えば使う・ずれていれば potrace に戻る
+                strokes = [[[40, 60], [120, 70], [200, 60]], [[100, 30], [110, 120]]]
+                h, wd, w = 150, 240, 10
+                mine = np.zeros((h, wd), np.uint8)
+                for pts in strokes:
+                    cv2.polylines(mine, [np.round(np.array(pts) * 4).astype(np.int32)], False, 255, thickness=w, shift=2)
+                bmp = os.path.join(src, name)
+                cv2.imencode(".bmp", cv2.copyMakeBorder(255 - mine, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255))[1].tofile(bmp)
                 sdir = os.path.join(d, "out", "strokes", "stage1")
                 os.makedirs(sdir)
-                with open(os.path.join(sdir, name[:-4] + ".json"), "w", encoding="utf-8") as fh:
-                    json.dump({"w": 10.0, "h": img.shape[0] - 8, "wd": img.shape[1] - 8,
-                               "strokes": [[[40, 60], [120, 70], [200, 60]], [[100, 30], [110, 120]]]}, fh)
+                jp = os.path.join(sdir, name[:-4] + ".json")
+
+                def write_json(strokes_):
+                    with open(jp, "w", encoding="utf-8") as fh:
+                        json.dump({"w": float(w), "h": h, "wd": wd, "strokes": strokes_}, fh)
+                write_json(strokes)   # 画像より後に書く (古い線は使わない)
                 r = run("trace_font.py", d, "--from-strokes")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("線から直接 1 字", r.stdout)
                 self.assertIn(f"uni{ord(ch):04X}", TTFont(ttf).getGlyphOrder())
+                write_json([[[x + 60, y + 40] for x, y in pts] for pts in strokes])   # 画像とずれた線 → potrace に戻る
+                r = run("trace_font.py", d, "--from-strokes")
+                self.assertIn("線から直接 0 字", r.stdout)
                 r = run("trace_font.py", d)   # 付けなければ画像から (線のデータは使わない)
                 self.assertNotIn("線から直接", r.stdout)
         finally:
