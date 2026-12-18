@@ -34,7 +34,7 @@
     {
       "name": "video-highlight",
       "source": "./plugins/video-highlight",
-      "description": "2〜3分の動画から良い部分を選んで，60 秒・30 秒などの指定の長さに縮める．ffmpeg と faster-whisper で手元だけで処理する．"
+      "description": "2〜3分の動画から良い部分を選んで，60 秒・30 秒などの指定の長さに縮める．質問者など別の声の除去・背景雑音の低減・音量の正規化もできる．ffmpeg と faster-whisper で手元だけで処理する．"
     },
     {
       "name": "handwriting-font",

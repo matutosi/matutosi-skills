@@ -7,9 +7,15 @@ Two steps, with Claude choosing in between:
            contact sheets for Claude to read.
   render   cut the segments listed in selection.json and join them.
 
+Other voices (an interviewer, a bystander) are found in analyze as spans that
+are much louder than the main speech and differ in pitch.  render keeps cuts
+away from them, mutes them when they fall inside a kept piece, and can remove
+steady noise (--denoise) and even out the volume (--normalize).
+
 Usage:
   python video_highlight.py analyze <video> --out <dir> [--model medium] [--lang ja]
   python video_highlight.py render <video> --out <dir> [--selection <json>] [--target 60]
+                            [--denoise light|medium|strong] [--normalize]
 """
 
 from __future__ import annotations
@@ -34,6 +40,18 @@ FRAME = 0.5           # seconds per loudness frame
 MAX_SEG = 8.0         # split long silent/visual spans into pieces of this length
 PAD = 0.15            # seconds added around each kept segment when cutting
 FADE = 0.04           # audio fade at each cut, to avoid clicks
+WIN = 0.05            # pitch/level window for finding other voices (seconds)
+HOP = 0.025           # step between windows
+LOUD_DB = 8.0         # a voice this much above the quiet side of the voiced level is "loud"
+OCTAVE = 0.3          # pitch this far (octaves) from the median pitch is "another voice"
+MIN_BURST = 0.15      # shorter loud bursts are ignored (a stressed syllable)
+NEAR = 4.0            # seconds around a burst whose quiet speech gives the reference pitch
+MUTE_RAMP = 0.02      # seconds of fade at each edge of a muted span
+DENOISE = {           # afftdn settings: reduction (dB), noise floor (dB)
+    "light": "highpass=f=80,afftdn=nr=8:nf=-50",
+    "medium": "highpass=f=80,afftdn=nr=14:nf=-45:tn=1",
+    "strong": "highpass=f=90,lowpass=f=9000,afftdn=nr=22:nf=-40:tn=1",
+}
 
 
 # ---------------------------------------------------------------- helpers
@@ -115,6 +133,89 @@ def silences(audio: np.ndarray, level: np.ndarray, min_len: float = 0.4) -> list
     if start is not None:
         spans.append((start * FRAME, len(quiet) * FRAME))
     return [(a, b) for a, b in spans if b - a >= min_len]
+
+
+def pitch_track(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per WIN window every HOP: level (dBFS), pitch (Hz) and how voiced it is (0-1),
+    by autocorrelation (FFT).  Windows are returned in time order; window i
+    starts at i * HOP."""
+    win, hop = int(SR * WIN), int(SR * HOP)
+    n = (audio.size - win) // hop + 1 if audio.size >= win else 0
+    if n <= 0:
+        return np.zeros(0), np.zeros(0), np.zeros(0)
+    lo, hi = int(SR / 450), int(SR / 80)
+    db, f0, voiced = np.zeros(n), np.zeros(n), np.zeros(n)
+    nfft = 1 << (2 * win - 1).bit_length()
+    for a in range(0, n, 2000):                      # chunks keep memory small
+        b = min(n, a + 2000)
+        idx = np.arange(win)[None, :] + hop * np.arange(a, b)[:, None]
+        fr = audio[idx].astype(np.float64)
+        fr -= fr.mean(axis=1, keepdims=True)
+        e = np.mean(fr ** 2, axis=1)
+        db[a:b] = 10 * np.log10(e + 1e-12)
+        spec = np.fft.rfft(fr, nfft, axis=1)
+        ac = np.fft.irfft(spec * np.conj(spec), nfft, axis=1)[:, :win]
+        k = lo + np.argmax(ac[:, lo:hi], axis=1)
+        f0[a:b] = SR / k
+        voiced[a:b] = ac[np.arange(b - a), k] / (ac[:, 0] + 1e-12)
+    return db, f0, voiced
+
+
+def find_intruders(audio: np.ndarray) -> list[dict]:
+    """Spans of a voice that is much louder than the main speech (LOUD_DB above the
+    quiet side of the voiced windows, at least MIN_BURST long).  `kind` is "other" when
+    its pitch differs from the median pitch by OCTAVE or more (a different person, e.g.
+    an interviewer), else "loud" (the main speaker raising the voice, a cough).
+    The pitch is compared with the quiet voiced audio within NEAR seconds, so that a
+    video with several speakers of different pitch is not misjudged as a whole.
+    A heuristic: it assumes the main speech is what most of the voiced audio is, and
+    that the other person is closer to the microphone (louder) and of a different pitch."""
+    db, f0, v = pitch_track(audio)
+    ok = (v > 0.45) & (db > -60)
+    if ok.sum() < 20:
+        return []
+    # The reference level is the quiet side (30th percentile) of the voiced windows, not the
+    # median: a loud interviewer who talks a lot would pull the median up to his own level.
+    ref_db, med_f0 = float(np.percentile(db[ok], 30)), float(np.median(f0[ok]))
+    seed = ok & (db >= ref_db + LOUD_DB)
+    keep = db >= ref_db + LOUD_DB / 2          # a burst reaches as far as it stays this loud
+    quiet = ok & ~seed
+    out, i, n = [], 0, len(seed)
+    gap, near = int(round(0.15 / HOP)), int(round(NEAR / HOP))
+    while i < n:
+        if not seed[i]:
+            i += 1
+            continue
+        j, last = i, i
+        while j < n and j - last <= gap:
+            if seed[j]:
+                last = j
+            j += 1
+        lo_i, hi_i = i, last                    # widen over the weaker edges of the burst
+        while lo_i > 0 and keep[lo_i - 1] and i - lo_i < gap:
+            lo_i -= 1
+        while hi_i + 1 < n and keep[hi_i + 1] and hi_i - last < gap:
+            hi_i += 1
+        sel = np.arange(i, last + 1)
+        sel = sel[seed[sel]]
+        start, end = lo_i * HOP, hi_i * HOP + WIN
+        if end - start >= MIN_BURST:
+            f = float(np.median(f0[sel]))
+            around = quiet[max(0, lo_i - near):hi_i + near]
+            nb = f0[max(0, lo_i - near):hi_i + near][around]
+            ref_f0 = float(np.median(nb)) if nb.size >= 10 else med_f0
+            octs = math.log2(f / ref_f0)
+            out.append({"start": round(start, 2), "end": round(end, 2),
+                        "peak_db": round(float(db[sel].max()), 1), "f0": round(f),
+                        "median_f0": round(ref_f0),
+                        "kind": "other" if abs(octs) >= OCTAVE else "loud"})
+        i = max(last, hi_i) + 1
+    return out
+
+
+def overlap(a: float, b: float, spans: list[dict]) -> float:
+    """Seconds of [a, b] covered by `spans`."""
+    return sum(max(0.0, min(b, s["end"]) - max(a, s["start"])) for s in spans)
 
 
 def scene_cuts(video: Path, thr: float = 0.1) -> list[float]:
@@ -273,11 +374,16 @@ def cmd_analyze(a: argparse.Namespace) -> None:
     print(f"transcribe: {note}, {len(speech)} segments", flush=True)
 
     segs = build_segments(dur, speech, cuts, level)
+    intruders = find_intruders(audio) if audio.size else []
+    others = [x for x in intruders if x["kind"] == "other"]
+    for s in segs:
+        s["other_s"] = round(overlap(s["start"], s["end"], others), 2)
+    print(f"other voices: {len(others)} (loud bursts of another pitch)", flush=True)
     step = a.sheet_step or max(1.0, round(dur / 60, 1))
     sheets = contact_sheets(video, out, dur, step) if info["has_video"] else []
 
     data = {"video": str(video.resolve()), "info": info, "transcriber": note,
-            "silences": sil, "scene_cuts": cuts, "segments": segs,
+            "silences": sil, "scene_cuts": cuts, "segments": segs, "intruders": intruders,
             "sheet_step": step, "sheets": [p.name for p in sheets]}
     (out / "segments.json").write_text(json.dumps(data, ensure_ascii=False, indent=1),
                                        encoding="utf-8")
@@ -288,11 +394,20 @@ def cmd_analyze(a: argparse.Namespace) -> None:
              f"- speech {speech_dur:.1f} s in {sum(s['kind'] == 'speech' for s in segs)} segments; transcriber: {note}",
              f"- scene cuts at: {', '.join(fmt(c) for c in cuts) or 'none'}",
              f"- contact sheets: {', '.join(p.name for p in sheets) or 'none'} (one frame per {step} s, label = time)",
-             "", "| id | start | end | dur | kind | dB | cut | text |",
-             "|---:|---:|---:|---:|---|---:|:-:|---|"]
+             f"- other voices (louder than the main speech, different pitch; `oth` column = seconds in the "
+             f"segment; render avoids/mutes them): "
+             + (", ".join(f"{fmt(x['start'])}-{fmt(x['end'])} ({x['peak_db']:.0f} dB, {x['f0']} Hz vs {x['median_f0']} Hz)"
+                          for x in others[:30]) + (f" ... (+{len(others) - 30} more in segments.json)"
+                                                   if len(others) > 30 else "") if others else "none"),
+             "", "| id | start | end | dur | kind | dB | cut | oth | text |",
+             "|---:|---:|---:|---:|---|---:|:-:|---:|---|"]
     for s in segs:
         lines.append(f"| {s['id']} | {fmt(s['start'])} | {fmt(s['end'])} | {s['dur']:.1f} | "
                      f"{s['kind']} | {s['db']:.0f} | {'*' if s['scene_cut'] else ''} | "
+                     f"{s['other_s']:.1f} | {s['text'].replace('|', '/')} |"
+                     if s["other_s"] else
+                     f"| {s['id']} | {fmt(s['start'])} | {fmt(s['end'])} | {s['dur']:.1f} | "
+                     f"{s['kind']} | {s['db']:.0f} | {'*' if s['scene_cut'] else ''} |  | "
                      f"{s['text'].replace('|', '/')} |")
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {out / 'summary.md'}, {out / 'segments.json'}, {len(sheets)} sheets")
@@ -333,6 +448,59 @@ def resolve(selection: dict, segs: dict[int, dict], dur: float,
     return [(round(a, 3), round(b, 3)) for a, b in merged if b - a > 0.2]
 
 
+AVOID_PAD = (0.03, 0.05)   # margin kept before / after another voice when cutting around it
+EDGE = 0.4                 # another voice this close to a piece's start/end is cut off, not muted
+
+
+def avoid_intruders(spans: list[tuple[float, float]], intruders: list[dict],
+                    kinds: tuple[str, ...] = ("other",), mute_inside: bool = False
+                    ) -> tuple[list[tuple[float, float]], list[tuple[float, float]], list[str]]:
+    """Keep other voices out of the kept pieces.  One at the start/end of a piece
+    (within EDGE s) is cut off by moving that edge.  One in the middle is muted only when
+    mute_inside is set (a false alarm there would silence the speaker); otherwise it is
+    just reported.  Returns (spans, mutes, log lines)."""
+    out, mutes, log = [], [], []
+    for s, e in spans:
+        for x in sorted(intruders, key=lambda x: x["start"]):
+            if x["kind"] not in kinds:
+                continue
+            a, b = x["start"] - AVOID_PAD[0], x["end"] + AVOID_PAD[1]
+            if b <= s or a >= e:
+                continue
+            if a <= s + EDGE:
+                log.append(f"start {fmt(s)} -> {fmt(max(s, b))} (other voice {fmt(x['start'])}-{fmt(x['end'])})")
+                s = max(s, b)
+            elif b >= e - EDGE:
+                log.append(f"end {fmt(e)} -> {fmt(min(e, a))} (other voice {fmt(x['start'])}-{fmt(x['end'])})")
+                e = min(e, a)
+            elif mute_inside:
+                log.append(f"mute {fmt(a)}-{fmt(b)} (other voice inside a piece)")
+                mutes.append((a, b))
+            else:
+                log.append(f"NOT muted {fmt(x['start'])}-{fmt(x['end'])} ({x['peak_db']:.0f} dB, {x['f0']} Hz vs "
+                           f"{x['median_f0']} Hz): inside a piece; if it is another person, add it to \"mute\"")
+        if e - s > 0.2:
+            out.append((round(s, 3), round(e, 3)))
+    return out, mutes, log
+
+
+def mute_gain(a: float, b: float) -> str:
+    """Gain expression: 0 between a and b (piece time), ramping back over MUTE_RAMP on each side."""
+    return f"clip(max({a:.3f}-t,t-{b:.3f})/{MUTE_RAMP},0,1)"
+
+
+def audio_filter(d: float, mutes: list[tuple[float, float]], denoise: str | None) -> str:
+    parts = []
+    if denoise:
+        parts.append(DENOISE[denoise])
+    if mutes:   # aeval works per sample (the volume filter only per 1024-sample frame, which leaks)
+        g = "*".join(mute_gain(a, b) for a, b in mutes)
+        parts.append(f"aformat=channel_layouts=stereo,aeval='val(0)*{g}|val(1)*{g}':c=same")
+    f = min(FADE, d / 4)
+    parts += [f"afade=t=in:d={f:.3f}", f"afade=t=out:st={d - f:.3f}:d={f:.3f}"]
+    return ",".join(parts)
+
+
 def cmd_render(a: argparse.Namespace) -> None:
     need("ffmpeg"); need("ffprobe")
     out = Path(a.out)
@@ -343,6 +511,21 @@ def cmd_render(a: argparse.Namespace) -> None:
     sel = json.loads(sel_path.read_text(encoding="utf-8"))
     spans = resolve(sel, {s["id"]: s for s in data["segments"]}, info["duration"],
                     data.get("silences", []))
+    mutes_abs = [(float(x[0]), float(x[1])) for x in sel.get("mute", [])]
+    mode = sel.get("intruders", "auto")                  # auto | mute | all | off
+    if mode not in ("auto", "mute", "all", "off"):
+        sys.exit('error: "intruders" must be auto, mute, all or off')
+    if mode != "off" and info["has_audio"]:
+        kinds = ("other", "loud") if mode == "all" else ("other",)
+        spans, auto_mutes, log = avoid_intruders(spans, data.get("intruders", []), kinds,
+                                                 mute_inside=mode in ("mute", "all"))
+        mutes_abs += auto_mutes
+        for line in log:
+            print(f"  avoid: {line}")
+    denoise = a.denoise or sel.get("denoise")
+    if denoise and denoise not in DENOISE:
+        sys.exit(f"error: --denoise must be one of {', '.join(DENOISE)}")
+    normalize = a.normalize or bool(sel.get("normalize"))
     total = sum(b - a for a, b in spans)
     target = a.target or sel.get("target")
     print(f"{len(spans)} pieces, total {total:.1f} s" +
@@ -363,8 +546,8 @@ def cmd_render(a: argparse.Namespace) -> None:
         else:
             cmd += ["-vn"]
         if info["has_audio"]:
-            f = min(FADE, d / 4)
-            cmd += ["-af", f"afade=t=in:d={f:.3f},afade=t=out:st={d - f:.3f}:d={f:.3f}",
+            local = [(max(x, s) - s, min(y, e) - s) for x, y in mutes_abs if x < e and y > s]
+            cmd += ["-af", audio_filter(d, local, denoise),
                     "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
         else:
             cmd += ["-an"]
@@ -382,6 +565,14 @@ def cmd_render(a: argparse.Namespace) -> None:
     if r.returncode != 0:
         sys.exit(f"error: joining failed: {r.stderr.strip()}")
     shutil.rmtree(parts, ignore_errors=True)
+    if normalize and info["has_audio"]:
+        tmp = dst.with_name(dst.stem + "_norm" + dst.suffix)
+        r = run(["ffmpeg", "-v", "error", "-y", "-i", str(dst), "-c:v", "copy",
+                 "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "160k",
+                 "-ar", "48000", "-movflags", "+faststart", str(tmp)])
+        if r.returncode != 0:
+            sys.exit(f"error: normalizing failed: {r.stderr.strip()}")
+        tmp.replace(dst)
     got = probe(dst)["duration"]
     print(f"wrote {dst} ({got:.1f} s)")
 
@@ -423,6 +614,10 @@ def main() -> None:
     r.add_argument("--target", type=float, help="target length in seconds, for the check")
     r.add_argument("--name", help="output file name (default: <stem>_<target>s.mp4)")
     r.add_argument("--crf", type=int, default=20, help="x264 quality (default: 20)")
+    r.add_argument("--denoise", choices=list(DENOISE),
+                   help="remove steady background noise (afftdn); also settable as \"denoise\" in selection.json")
+    r.add_argument("--normalize", action="store_true",
+                   help="even out the volume of the whole result (loudnorm, -16 LUFS); or \"normalize\": true")
     r.set_defaults(func=cmd_render)
 
     c = sub.add_parser("check", help="transcribe the finished video to check the cuts")

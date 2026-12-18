@@ -93,6 +93,111 @@ class SegmentTest(unittest.TestCase):
         self.assertAlmostEqual(sil[0][1], 3.0, delta=0.5)
 
 
+def voice(f0: float, seconds: float, amp: float, start: float = 0.0, total: float = 0.0) -> np.ndarray:
+    """A harmonic tone like a voice (f0 + 5 overtones), placed at `start` in `total` seconds."""
+    n = int(vh.SR * (total or seconds))
+    out = np.zeros(n, dtype=np.float32)
+    t = np.arange(int(vh.SR * seconds)) / vh.SR
+    tone = sum(np.sin(2 * np.pi * f0 * k * t) / k for k in range(1, 6)) * amp
+    i = int(vh.SR * start)
+    out[i:i + tone.size] = tone.astype(np.float32)
+    return out
+
+
+class IntruderTest(unittest.TestCase):
+    def mix(self):
+        # main speaker ~200 Hz and quiet for 10 s; another voice ~100 Hz, 25 dB louder, 2.0-2.6 s
+        main = voice(200, 10, 0.01)
+        other = voice(100, 0.6, 0.2, start=2.0, total=10)
+        return main + other
+
+    def test_loud_low_voice_is_found_as_other(self):
+        found = vh.find_intruders(self.mix())
+        self.assertEqual(len(found), 1)
+        x = found[0]
+        self.assertEqual(x["kind"], "other")
+        self.assertAlmostEqual(x["start"], 2.0, delta=0.1)
+        self.assertAlmostEqual(x["end"], 2.6, delta=0.1)
+        self.assertLess(x["f0"], 130)
+        self.assertGreater(x["median_f0"], 170)
+
+    def test_loud_burst_of_the_same_pitch_is_loud_not_other(self):
+        audio = voice(200, 10, 0.01) + voice(200, 0.6, 0.2, start=4.0, total=10)
+        found = vh.find_intruders(audio)
+        self.assertEqual([x["kind"] for x in found], ["loud"])
+
+    def test_short_burst_is_ignored(self):
+        audio = voice(200, 10, 0.01) + voice(100, 0.08, 0.2, start=4.0, total=10)
+        self.assertEqual(vh.find_intruders(audio), [])
+
+    def test_steady_speech_has_none(self):
+        self.assertEqual(vh.find_intruders(voice(200, 8, 0.05)), [])
+
+    def test_silence_and_short_audio_do_not_fail(self):
+        self.assertEqual(vh.find_intruders(np.zeros(vh.SR * 3, np.float32)), [])
+        self.assertEqual(vh.find_intruders(np.zeros(100, np.float32)), [])
+
+    def test_overlap_seconds(self):
+        spans = [{"start": 2.0, "end": 3.0}, {"start": 5.0, "end": 5.5}]
+        self.assertAlmostEqual(vh.overlap(2.5, 5.2, spans), 0.5 + 0.2)
+
+
+class AvoidTest(unittest.TestCase):
+    def x(self, a, b, kind="other"):
+        return {"start": a, "end": b, "kind": kind, "peak_db": -20.0, "f0": 110, "median_f0": 200}
+
+    def test_voice_at_the_end_shortens_the_piece(self):
+        spans, mutes, _ = vh.avoid_intruders([(10.0, 15.0)], [self.x(14.8, 15.2)])
+        self.assertAlmostEqual(spans[0][1], 14.8 - vh.AVOID_PAD[0])
+        self.assertEqual(mutes, [])
+
+    def test_voice_at_the_start_moves_the_start(self):
+        spans, mutes, _ = vh.avoid_intruders([(10.0, 15.0)], [self.x(9.8, 10.2)])
+        self.assertAlmostEqual(spans[0][0], 10.2 + vh.AVOID_PAD[1])
+        self.assertEqual(mutes, [])
+
+    def test_voice_in_the_middle_is_muted_only_when_asked(self):
+        spans, mutes, log = vh.avoid_intruders([(10.0, 20.0)], [self.x(14.0, 14.5)])
+        self.assertEqual((spans, mutes), ([(10.0, 20.0)], []))
+        self.assertIn("NOT muted", log[0])
+        spans, mutes, _ = vh.avoid_intruders([(10.0, 20.0)], [self.x(14.0, 14.5)], mute_inside=True)
+        self.assertEqual(spans, [(10.0, 20.0)])
+        self.assertEqual(len(mutes), 1)
+        self.assertLess(mutes[0][0], 14.0)
+        self.assertGreater(mutes[0][1], 14.5)
+
+    def test_loud_kind_only_with_all(self):
+        spans, _, _ = vh.avoid_intruders([(10.0, 15.0)], [self.x(14.8, 15.2, "loud")])
+        self.assertEqual(spans, [(10.0, 15.0)])
+        spans, _, _ = vh.avoid_intruders([(10.0, 15.0)], [self.x(14.8, 15.2, "loud")], ("other", "loud"))
+        self.assertLess(spans[0][1], 14.8)
+
+    def test_unrelated_and_loud_voices_are_left_alone(self):
+        spans, mutes, _ = vh.avoid_intruders([(10.0, 15.0)], [self.x(1.0, 2.0), self.x(12.0, 13.0, "loud")])
+        self.assertEqual((spans, mutes), ([(10.0, 15.0)], []))
+
+    def test_piece_that_is_only_a_voice_is_dropped(self):
+        spans, _, _ = vh.avoid_intruders([(10.0, 10.4)], [self.x(9.9, 10.6)])
+        self.assertEqual(spans, [])
+
+
+class FilterTest(unittest.TestCase):
+    def test_audio_filter_order(self):
+        f = vh.audio_filter(5.0, [(1.0, 1.5)], "medium")
+        self.assertLess(f.index("afftdn"), f.index("aeval"))
+        self.assertLess(f.index("aeval"), f.index("afade=t=in"))
+
+    def test_no_options_is_just_fades(self):
+        f = vh.audio_filter(5.0, [], None)
+        self.assertNotIn("afftdn", f)
+        self.assertNotIn("aeval", f)
+
+    def test_two_mutes_are_multiplied(self):
+        f = vh.audio_filter(9.0, [(1.0, 2.0), (5.0, 6.0)], None)
+        self.assertEqual(f.count("clip("), 4)   # one gain per channel per mute
+        self.assertIn(")*clip(", f)
+
+
 @unittest.skipUnless(HAS_FFMPEG, "ffmpeg が無い")
 class EndToEndTest(unittest.TestCase):
     """red 5 s then blue 5 s; a tone that is silent for 1 s out of every 4 s."""
@@ -142,6 +247,23 @@ class EndToEndTest(unittest.TestCase):
         got = vh.probe(__import__("pathlib").Path(self.out, "short.mp4"))
         self.assertAlmostEqual(got["duration"], 5.5, delta=0.4)
         self.assertTrue(got["has_audio"] and got["has_video"])
+
+    def test_mute_denoise_and_normalize(self):
+        """Mute 1.0-2.0 s of the output; the tone is loud there otherwise.  Also denoise and normalize."""
+        self.run_script("analyze", self.video, "--out", self.out, "--no-transcribe")
+        with open(os.path.join(self.out, "selection.json"), "w", encoding="utf-8") as f:
+            json.dump({"keep": [{"start": 0.0, "end": 3.0}], "mute": [[1.0, 2.0]],
+                       "denoise": "light", "normalize": True}, f)
+        self.run_script("render", "--out", self.out, "--name", "muted.mp4")
+        dst = __import__("pathlib").Path(self.out, "muted.mp4")
+        audio = vh.load_audio(dst)
+        level = vh.loudness(audio, len(audio) / vh.SR)
+        # 0.5 s frames: [0-0.5] loud; [1.0-1.5] muted (AAC leaves a few ms at the edge);
+        # [1.5-2.0] fully muted
+        self.assertLess(level[3], -60)
+        self.assertGreater(level[0], level[2] + 12)
+        self.assertGreater(level[0], -35)             # normalized: not left quiet
+        self.assertTrue(vh.probe(dst)["has_video"])
 
 
 if __name__ == "__main__":
