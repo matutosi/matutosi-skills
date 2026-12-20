@@ -125,12 +125,21 @@ def parse_value(raw, n_plots=0, keep_arabic=False):
         if not soc:
             soc = m.group(1) if SOC_DEFAULT == 'cover' and m.group(1) in '2345' else '1'
         out = (m.group(1), soc, '')
+    if out is None and TWO_DIGIT:                     # 2 桁表記 (中黒なし) 11・22・+2．--allow-two-digit か meta.tsv の two_digit
+        m = re.fullmatch(rf'({COV})([1-5])', s)
+        if m:
+            out = (m.group(1), m.group(2), '')
+            notes.append('2 桁表記を被度・群度に分けた')
     if out is None:
         return ('', '', '', 'check', ';'.join(notes + [f'値として読めない: {raw}']))
     return out + ('check' if unsure or over else 'ok', ';'.join(notes + (['読みに自信なし'] if unsure else [])))
 
 
 SOC_DEFAULT = 'one'                                   # 群度の印字が無いときの補い方: one | cover
+TWO_DIGIT = False                                     # 2 桁表記 (11・22・+2) を被度と群度に分けるか (既定は読まない)
+ARG_TWO_DIGIT = False                                 # コマンドライン (--allow-two-digit) の指定
+ATTR_COLS = ('life_form', 'repro_form')               # body.tsv・once.tsv の任意の列 (種の属性: 生活型・繁殖型)
+ATTR_SEEN = []                                        # 実際に使われた属性列 (composition.csv の末尾に足す)
 PLOTS_SEEN = set()
 INNER_CHECK = re.compile(r'[(（]\s*check\b')            # 括弧の中の check．書き方は「N: check …」にそろえる
 CHECK_STYLE = []                                      # 括弧の中の check を check とみた行 (報告用)
@@ -521,6 +530,8 @@ def norm_date(s, year=None):
 def build(tdir):
     meta = {r['key']: r['value'] for r in read_tsv(os.path.join(tdir, 'meta.tsv'))}
     file, table = meta.get('file', ''), meta.get('table', os.path.basename(tdir))
+    global TWO_DIGIT
+    TWO_DIGIT = ARG_TWO_DIGIT or meta.get('two_digit', '').strip().lower() in ('yes', 'true', '1', 'はい')
     sites, comp = [], []
     if meta.get('title_ja') or meta.get('title_raw'):
         sites.append(dict(file=file, table=table, plot='', item_ja='表題', item_de='Titel',
@@ -530,7 +541,10 @@ def build(tdir):
     header = read_tsv(os.path.join(tdir, 'header.tsv'))
     body = layer_from_below(read_tsv(os.path.join(tdir, 'body.tsv')), plots_per_column(header))
     fixed_head = {'item_ja', 'item_de', 'unit', 'note', 'status'}
-    fixed_body = {'kind', 'group_ja', 'group_de', 's_name', 'j_name', 'layer', 'note', 'status'}
+    fixed_body = {'kind', 'group_ja', 'group_de', 's_name', 'j_name', 'layer', 'note', 'status', *ATTR_COLS}
+    for c in ATTR_COLS:                                # 任意の属性列 (生活型・繁殖型) が body.tsv にあれば composition.csv に足す
+        if c not in ATTR_SEEN and any(c in r for r in body[:1]):
+            ATTR_SEEN.append(c)
     # meta.tsv の drop_plots (例: `31` / `30,31`) の地点は CSV に出さない．転記の列は残す (0.5.43．九州 Tab.010)
     drop = set(plot_list(meta.get('drop_plots', '').replace(' ', ''))) if meta.get('drop_plots', '').strip() else set()
     all_plots = []
@@ -604,7 +618,8 @@ def build(tdir):
                 comp.append(dict(file=file, table=table, plot=p, group_ja=g_ja, group_de=g_de,
                                  s_name=s, j_name=j, layer=layer, cover=cov,
                                  sociability=soc, constancy=const, value_raw=r.get(p, ''),
-                                 source='body', status=st, note=note))
+                                 source='body', status=st, note=note,
+                                 **{c: r.get(c, '') for c in ATTR_COLS if c in r}))
 
     for r in read_tsv(os.path.join(tdir, 'once.tsv')):
         if r.get('plot', '') in drop:
@@ -624,7 +639,11 @@ def build(tdir):
                          group_ja=r.get('group', '') or r.get('group_ja', ''), group_de=r.get('group_de', ''),
                          s_name=r.get('s_name', ''), j_name=r.get('j_name', ''),
                          layer=once_layer, cover=cov, sociability=soc, constancy=const,
-                         value_raw=r.get('value', ''), source='once', status=st, note=note))
+                         value_raw=r.get('value', ''), source='once', status=st, note=note,
+                         **{c: r.get(c, '') for c in ATTR_COLS if c in r}))
+        for c in ATTR_COLS:
+            if c in r and c not in ATTR_SEEN:
+                ATTR_SEEN.append(c)
     n_row = next((r for r in header if r.get('item_ja') == '調査区数'
                   or r.get('item_de', '').lower().startswith('zahl d. aufn')), None)
     for p in sorted(keep_arabic, key=lambda x: int(x) if x.isdigit() else 0):
@@ -636,7 +655,12 @@ def build(tdir):
                                'ローマ数字にそろえず，調査区数の印字を疑う (規則 X8 の例外)'
                                + (f'．{said}' if done else '')))
     add_column_kind(file, table, sorted(set(all_plots) | {c['plot'] for c in comp}), n_plots, comp, sites)
-    region = re.sub(r'_\d+$', '', file)
+    # region は file の連番を除いた名前．meta.tsv の region で上書きできる (論文の表では論文 ID など．file も空でよい)
+    region = meta['region'].strip() if meta.get('region', '').strip() else re.sub(r'_\d+$', '', file)
+    if meta.get('partial', '').strip().lower() in ('yes', 'true', '1', 'はい'):
+        sites.append(dict(file=file, table=table, plot='', item_ja='選抜表', item_de='Auswahl', value='はい',
+                          unit='', value_raw='', source='derived', status='ok',
+                          note='表は一部の種だけを載せる．check.py は出現種数の不一致を問題に数えない'))
     for row in sites + comp:
         row['region'] = region
     return sites, comp
@@ -696,9 +720,14 @@ def main(argv=None):
     ap.add_argument('dir')
     ap.add_argument('--soc-default', choices=('one', 'cover'), default='one',
                     help='群度の印字が無いときの補い方．one=常に 1 (既定)．cover=被度 2〜5 なら被度と同じ値')
+    ap.add_argument('--allow-two-digit', action='store_true',
+                    help='中黒の無い 2 桁表記 (11・22・+2) を被度と群度に分ける (既定は値として読めない check)．'
+                         '表ごとには meta.tsv の `two_digit yes`')
     a = ap.parse_args(argv)
-    global SOC_DEFAULT
+    global SOC_DEFAULT, ARG_TWO_DIGIT
     SOC_DEFAULT = a.soc_default
+    ARG_TWO_DIGIT = a.allow_two_digit
+    ATTR_SEEN.clear()
     root = os.path.join(a.dir, 'transcripts')
     if not os.path.isdir(root):
         sys.exit(f'転記表が無い: {root}')
@@ -713,7 +742,7 @@ def main(argv=None):
             comp += c
             print(f'{name}: sites {len(s)} 行・composition {len(c)} 行')
     write(os.path.join(a.dir, 'sites.csv'), SITE_COLS, sites)
-    write(os.path.join(a.dir, 'composition.csv'), COMP_COLS, comp)
+    write(os.path.join(a.dir, 'composition.csv'), COMP_COLS + [c for c in ATTR_COLS if c in ATTR_SEEN], comp)
     print(f'計: sites {len(sites)} 行・composition {len(comp)} 行 → {a.dir}')
     path = os.path.join(a.dir, 'nameless.tsv')
     if NAMELESS:

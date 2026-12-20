@@ -30,6 +30,10 @@ Image.MAX_IMAGE_PIXELS = None
 
 
 def table_dir(table):
+    """表の名前から transcripts/ の下のフォルダ名を作る．`Tab.` を含む名前 (Tab.4 → Tab.004) だけ番号を 3 桁にそろえ，
+    それ以外 (論文の `Table.4`・`Tabelle 1` など自由な名前) はそのまま使う"""
+    if 'Tab.' not in table:
+        return table
     return re.sub(r'\d+', lambda m: '%03d' % int(m.group()), table)
 
 

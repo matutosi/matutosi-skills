@@ -110,6 +110,8 @@ description: 植生の組成表 (植物社会学の組成表・常在度表) を
   - **同数のときだけ `混在` (status=check)**．
   - 本体のセルの半分以上が常在度の列では，`+`・`r` だけのセルは常在度の低い印 (`constancy`) とし，1 回出現のセル (被度・群度の形) と小文字 `v` は数えない．
 - `region` 列は file の連番を除いた地域名 (`kanto_002` → `kanto`)．表番号は地域をまたいで重なるので，列のキーは (region, table, plot)．
+  meta.tsv の `region` で指定もでき，学会誌の論文中の表では論文 ID などを入れる．file・region は空でもよい (必須の項目は無い)．
+- **学会誌の論文中の表**の追加の宣言 (meta.tsv): `partial yes` (選抜した種だけの表．出現種数の不一致を記録だけにする)・`two_digit yes` (中黒なしの 2 桁の被度・群度 `11`・`+2`)．body.tsv に任意の列 `life_form`・`repro_form` (生活型・繁殖型)．表の名前は `Table.4` のように自由に付けられる (`Tab.` を含む名前だけ番号を 3 桁にそろえる)．書き方は [transcript-format.md](references/transcript-format.md)．
 
 ## 流れ
 

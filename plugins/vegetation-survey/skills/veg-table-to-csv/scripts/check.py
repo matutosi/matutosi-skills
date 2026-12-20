@@ -23,6 +23,8 @@
    `[数え方]` の行に「本体 + 1 回出現で合う地点・本体だけで合う地点・どちらとも合わない地点」を並べる．
    「以下略」(u. a.) で種の一部を載せていない表は，種数が合わなくて当たり前なので問題に数えず `[以下略]` の行に出す
    (`--abridged Tab.15,Tab.2` で指定．sites.csv の値・備考に「以下略」とある表は指定しなくても同じ)
+   選抜した種だけを載せる表 (選抜表) も同じ扱いで，不一致は `[選抜表]` の行に記録だけする
+   (`--partial Table.3` で指定．meta.tsv に `partial yes` と書いた表 (sites.csv の項目「選抜表」) は指定しなくても同じ)
 6. 1 回出現の種が，本体の同じ地点に同じ種として出ていないか
 
 終わりに件数を表示する．問題が 0 件でも，読み違いが無いことの証明にはならない
@@ -166,6 +168,9 @@ def main(argv=None):
                          '[以下略] として出す．sites.csv に「以下略」とある表は指定しなくても同じに扱う')
     ap.add_argument('--no-abridged-auto', action='store_true',
                     help='sites.csv の「以下略」から以下略の表を自動で決めない (--abridged だけ使う)')
+    ap.add_argument('--partial', metavar='表,表',
+                    help='一部の種だけを載せた選抜表 (例: Table.3)．出現種数の不一致を問題に数えず [選抜表] として記録だけする．'
+                         'meta.tsv の `partial yes` (sites.csv の「選抜表」) の表は指定しなくても同じ')
     a = ap.parse_args(argv)
     sites = read(os.path.join(a.dir, 'sites.csv'))
     comp = read(os.path.join(a.dir, 'composition.csv'))
@@ -288,8 +293,13 @@ def main(argv=None):
         auto_abr = {tkey(r['table']) for r in sites
                     if any(ABRIDGED in r.get(k, '') for k in ('value', 'value_raw', 'item_ja', 'note'))}
     abridged |= auto_abr
+    partial = {tkey(t) for t in (a.partial or '').split(',') if t.strip()}
+    partial |= {tkey(r['table']) for r in sites if r.get('item_ja') == '選抜表'}
+    abridged |= partial
     n_abr = 0
+    n_part = 0
     abr_msgs = []
+    part_msgs = []
     how = defaultdict(lambda: defaultdict(list))     # 表 → 数え方 → [地点]．地点ごとに，どの数え方で印字と合うか
     moss_fits = defaultdict(list)                     # 表 → 蘚苔類を除くと印字と合う (合わなかった) 地点
     ng_plots = defaultdict(list)                      # 表 → 合わなかった地点
@@ -323,6 +333,10 @@ def main(argv=None):
             sum_note = f' ({len(vals)} 行の合計)' if len(vals) > 1 else ''
             msg = (f"{key[0]} 地点 {key[1]}: 出現種数 {want}{sum_note} に対し読んだ種 {got} "
                    f"({got - want:+d})．別の数え方: {alt}{hit}")
+            if tkey(key[0]) in partial:               # 選抜表は種数が合わなくて当たり前．記録だけして問題に数えない
+                n_part += 1
+                part_msgs.append(msg)
+                continue
             if tkey(key[0]) in abridged:              # 以下略の表は種数が合わなくて当たり前．問題に数えない
                 n_abr += 1
                 abr_msgs.append(msg)
@@ -360,6 +374,8 @@ def main(argv=None):
                   f'出現種数が蘚苔類を数えない表とみて `--no-moss` で照合し直す (log.md にそう書く)')
     for msg in abr_msgs:
         print(f'[以下略] {msg}')
+    for msg in part_msgs:
+        print(f'[選抜表] {msg}')
     for table in sorted(how, key=lambda t: (len(t), t)):   # 数え方が地点で分かれる表 (印字の取り違えか見出しのずれの手がかり)
         h = how[table]
         if not h.get('本体だけ') or tkey(table) in abridged:
@@ -377,8 +393,11 @@ def main(argv=None):
           f'status=check {n_check} 行・multi {n_multi} 行')
     if n_const:
         print(f'--- 常在度の列 {n_const} 列は，出現種数と比べていない')
-    if abridged & {tkey(r['table']) for r in comp + sites}:
-        names = sorted({r['table'] for r in comp + sites if tkey(r['table']) in abridged}, key=lambda t: (len(t), t))
+    if partial & {tkey(r['table']) for r in comp + sites}:
+        names = sorted({r['table'] for r in comp + sites if tkey(r['table']) in partial}, key=lambda t: (len(t), t))
+        print(f'--- 選抜表 {len(names)}: {" ".join(names)}．種数の不一致 {n_part} 地点は記録だけで，問題に数えない')
+    if (abridged - partial) & {tkey(r['table']) for r in comp + sites}:
+        names = sorted({r['table'] for r in comp + sites if tkey(r['table']) in abridged - partial}, key=lambda t: (len(t), t))
         auto = sorted({r['table'] for r in comp + sites if tkey(r['table']) in auto_abr}, key=lambda t: (len(t), t))
         print(f'--- 以下略の表 {len(names)}: {" ".join(names)}' + (f' (自動: {" ".join(auto)})' if auto else '')
               + f'．種数の不一致 {n_abr} 地点は問題に数えない')
