@@ -203,6 +203,23 @@ python <skill>/scripts/crop.py <ページ>.png --box X0 Y0 X1 Y1 --zoom 2 --out 
 - 縮小率 0.5 の見渡しで 50〜100 px．`crop.py` は `--box` を既定で 80 px 広げて切る (`--pad`)．切れていたら広げて切り直す．
 - **幅 1 万 px 級の折り込みでは 300〜2,000 px** ずれ，表ごとに違う．見渡しの x を信じず，広めに切った**原寸の目盛りつきの画像**で端を決め直す．
 
+### 3.5 名前の頁と値の頁が分かれた表 (付表など)
+
+種名の列がある頁 (名前の頁) と，値だけが続く頁 (値の頁) に分かれた表がある．値の頁は名前の頁と**同じ行の並び**で対応する．
+目で行を数えて対応させると取り違えるので，格子を画像から当てる．
+
+```bash
+python <skill>/scripts/nameless_page.py scan 値の頁.png --cols 28 --rows 73 --top <本体の上端 y> --bottom <下端 y> --out <出力>/work/vp
+#   → 印の位置を機械で決め，+ は幅で判定．+ 以外の印を番号つきの拡大画像 (sheet_N.png) にする
+#   sheet を読み，`番号<TAB>値` を <出力>/work/vp/digits.tsv に書く (汚れの点は `.`)
+python <skill>/scripts/nameless_page.py build <出力>/work/vp --names 名前.txt --colnames 列名,… --expect 表頭の種数,… [--extra 表の外の種数,…]
+#   → matrix.tsv (種 × 列)．列ごとの出現数を表頭の種数と照合し，合わない列を示す
+```
+
+- 名前 (`名前.txt`) は名前の頁から 1 行 1 種で，**値の頁と同じ行数**にそろえる．最初と最後の行を画像で位置まで確かめる．
+- 照合が合わない列は，読み違い・印の取りこぼし・表頭の印字の誤りの順に疑う ([reading-pitfalls.md の 7](references/reading-pitfalls.md))．
+- 必要なもの: numpy・scipy (`pip install numpy scipy`)．出力の `matrix.tsv` を転記表 (body.tsv) に写す．
+
 ### 4. 表頭を読む
 
 表題と表頭を拡大して読む．**地点の数と通し番号をここで確定する** (以後の列の数の基準)．
