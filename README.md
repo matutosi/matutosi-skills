@@ -32,7 +32,7 @@ A Claude Code plugin marketplace with skills for Japanese manuscripts (Markdown;
 | ja-manuscript | 3.9 以降 | `apply-proof-marks` と `build-index` だけが要ります (下の表) |
 | jpg-user-comment | 3.8 以降 (目安) | なし (標準ライブラリだけ．`comment_server.py` は `Pillow` があれば画像を縮小する) |
 | jstage-xml | 3.11 以降 | `pymupdf` `lxml` `pyyaml`．論文一覧の取得 (`list_articles.py toc`) には `beautifulsoup4` も |
-| vegetation-survey | `veg-sheet-to-csv` は 3.8 以降，`veg-table-to-csv`・`veg-table-to-csv2` は 3.9 以降 | `veg-table-to-csv` は `Pillow`，PDF を読むときは `pymupdf`．種名の照合だけ `openpyxl`，格子の点検と下線の確認 (`check_grid.py`・`marks_grid.py`・`shift_check.py`・`ul_sheet.py`) と傾きの直し (`crop.py --deskew`) だけ `numpy` と `scipy`．`veg-table-to-csv2` の固定と決定 (`freeze.py`・`decide.py`) は標準ライブラリだけ (種名の照合に `openpyxl`)．`veg-sheet-to-csv` は種名の照合 (`openpyxl`) のほかは標準ライブラリだけ (`build_csv.py`・`review.py`) |
+| vegetation-survey | `veg-sheet-to-csv` は 3.8 以降，`veg-table-to-csv`・`veg-table-to-csv2` は 3.9 以降 | `veg-table-to-csv` は `Pillow`，PDF を読むときは `pymupdf`．種名の照合だけ `openpyxl`，格子の点検と下線の確認 (`check_grid.py`・`marks_grid.py`・`shift_check.py`・`ul_sheet.py`) と傾きの直し (`crop.py --deskew`)，名前の無い値の頁の読み取り (`nameless_page.py`) だけ `numpy` と `scipy`．`veg-table-to-csv2` の固定と決定 (`freeze.py`・`decide.py`) は標準ライブラリだけ (種名の照合に `openpyxl`)．`veg-sheet-to-csv` は種名の照合 (`openpyxl`) のほかは標準ライブラリだけ (`build_csv.py`・`review.py`) |
 | graphical-abstract | 3.8 以降 | `matplotlib` (`numpy` も入る)．PDF を読むときは `pymupdf`，JPEG の絵を使うときは `Pillow`．`make_prompts.py` は標準ライブラリだけ |
 | video-highlight | 3.9 以降 | `numpy` `Pillow` `faster-whisper`．ほかに `ffmpeg`・`ffprobe` (PATH に置く) |
 | handwriting-font | 3.9 以降 | `reportlab` `opencv-python` `numpy` `pymupdf` `fonttools` `pillow`．ほかに `potrace` (PATH に置く)．仕上げに FontForge (任意) |
