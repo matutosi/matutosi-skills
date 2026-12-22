@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>表記ゆれの確認</title>
+<style>
+  body { font-family: "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", sans-serif; margin: 0; color: #222; background: #fff; line-height: 1.6; }
+  header { position: sticky; top: 0; z-index: 2; background: #f4f6f8; border-bottom: 1px solid #ccd; padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  button { font: inherit; padding: 3px 12px; cursor: pointer; }
+  main { padding: 8px 16px 40px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #ccd; padding: 6px 8px; vertical-align: top; text-align: left; }
+  th { background: #e9edf2; }
+  tr.item > td { background: #dde5ee; font-weight: bold; }
+  tr.done > td { background: #eef7ee; }
+  td.no { text-align: right; width: 3em; }
+  .why { color: #555; font-size: .9em; }
+  label.opt { display: block; white-space: nowrap; cursor: pointer; }
+  .rec { color: #003A70; font-weight: bold; }
+  .hit, .prop { margin: 3px 0; font-size: .92em; }
+  .prop { border-left: 3px solid #E69F00; padding-left: 8px; margin-bottom: 8px; }
+  .hit a, .prop a { font-family: Consolas, monospace; font-size: .9em; margin-right: 6px; white-space: nowrap; }
+  .ex { opacity: .45; }
+  mark { background: #ffe08a; }
+  del { background: #fbe0d6; }
+  .to { color: #003A70; font-weight: bold; }
+  input.new { width: 26em; max-width: 90%; font: inherit; background: #e8f2ff; }
+  input.memo { width: 95%; font: inherit; }
+  textarea { width: 100%; height: 12em; font-family: Consolas, "BIZ UDGothic", monospace; }
+</style>
+</head>
+<body>
+<header>
+  <b id="title"></b>
+  <span id="count"></span>
+  <label><input type="checkbox" id="only"> 未確認だけ表示</label>
+  <label><input type="checkbox" id="fix"> 直す案があるものだけ表示</label>
+  <button id="fill">残りを推奨で埋める</button>
+  <button id="copy">結果をコピー</button>
+  <span id="msg"></span>
+</header>
+<main>
+  <p>用法ごとに1行です．推奨は一番上 (太字) です．直したくない箇所は，左のチェックを入れて除外します．行番号を押すと VS Code で開きます．選んだ内容はこのブラウザに保存されます．終わったら <b>結果をコピー</b> を押して，チャットに貼ってください．</p>
+  <table>
+    <colgroup><col style="width:4em"><col style="width:24%"><col style="width:17%"><col></colgroup>
+    <thead><tr><th>番号</th><th>用法と理由</th><th>どうするか</th><th>前後の文・メモ</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <h3>結果</h3>
+  <textarea id="out" readonly></textarea>
+</main>
+<script>
+const DATA = __DATA__;
+const KEEP = "そのまま", HOLD = "保留", FIX = "別の表現に修正", KEY = "yure:" + DATA.key;
+let state = {};
+try { state = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
+const get = id => {
+  const s = state[id] || (state[id] = {choice: DATA.answers[id] || "", memo: "", ex: [], val: {}});
+  return s;
+};
+const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const $ = id => document.getElementById(id);
+const at = h => h.file + ":" + h.line + ":" + h.col;
+const link = h => '<a href="vscode://file/' + esc(DATA.root + "/" + h.file + ":" + h.line) + '">' + esc(h.file.replace(/\.[^.]*$/, "") + ":" + h.line) + "</a>";
+const label = v => [KEEP, HOLD, FIX].includes(v) ? v : "「" + v + "」にする";
+const SUBS = DATA.items.flatMap(d => d.subs.map(x => Object.assign(x, {item: d})));
+const value = (s, p) => s.val[at(p)] !== undefined ? s.val[at(p)] : p.alts[0];
+
+function render(x) {
+  const s = get(x.id), tr = $("r" + x.id);
+  const box = h => '<input type="checkbox" title="この箇所は変えない" data-ex="' + esc(at(h)) + '"' + (s.ex.includes(at(h)) ? " checked" : "") + "> ";
+  const cls = (base, h) => base + (s.ex.includes(at(h)) ? " ex" : "");
+  const choice = s.choice || x.choices[0];
+  const hit = h => {
+    const to = h.to[choice];
+    const after = to === undefined || to === h.m ? "" : to === null ? ' <span class="to">→ 手で直す</span>' : ' <span class="to">→ ' + esc(to) + "</span>";
+    return '<div class="' + cls("hit", h) + '">' + box(h) + link(h) + esc(h.a) + "<mark>" + esc(h.m) + "</mark>" + after + esc(h.b) + "</div>";
+  };
+  const prop = p => '<div class="' + cls("prop", p) + '">' + box(p) + link(p) + esc(p.a) + "<del>" + esc(p.old) + "</del>" + esc(p.b) +
+    '<br>→ <input class="new" data-k="' + esc(at(p)) + '" value="' + esc(value(s, p)) + '">' +
+    (p.alts.length > 1 ? "<br>" + p.alts.map((a, i) => '<button type="button" data-k="' + esc(at(p)) + '" data-v="' + esc(a) + '">案' + (i + 1) + ": " + esc(a) + "</button> ").join("") : "") + "</div>";
+  const list = x.hits.map(hit);
+  const head = x.props.length ? x.props.map(prop).join("") : list.slice(0, 3).join("");
+  const more = x.props.length ? list : list.slice(3);
+  const open = tr.querySelector("details[open]") ? " open" : "";
+  tr.innerHTML = '<td class="no">' + x.id + "</td>" +
+    "<td><b>" + esc(x.name) + "</b> (" + x.hits.length + ')<div class="why">' + esc(x.why) + "</div></td>" +
+    "<td>" + x.choices.map((v, i) => '<label class="opt' + (i ? "" : " rec") + '"><input type="radio" name="c' + x.id + '" value="' + esc(v) + '"' + (s.choice === v ? " checked" : "") + "> " + esc(label(v)) + (i ? "" : " (推奨)") + "</label>").join("") + "</td>" +
+    "<td>" + head + (more.length ? "<details" + open + "><summary>" + (x.props.length ? "該当の一覧" : "ほかの箇所") + " (" + more.length + ")</summary>" + more.join("") + "</details>" : "") +
+    '<input class="memo" placeholder="メモ" value="' + esc(s.memo) + '"></td>';
+}
+
+function result() {
+  const lines = [DATA.title + " の確認結果", "base: " + DATA.root];
+  for (const x of SUBS) {
+    const s = get(x.id);
+    if (!s.choice && !s.memo) continue;
+    lines.push(x.id + " [" + x.item.title + " / " + x.name + "] → " + (s.choice || "未定") + (s.memo ? " ／ メモ: " + s.memo : ""));
+    const edit = (p, old, now) => lines.push("    @" + at(p) + " " + JSON.stringify(old) + " => " + JSON.stringify(now));
+    if (s.choice === FIX) {
+      for (const p of x.props) if (!s.ex.includes(at(p))) edit(p, p.old, value(s, p));
+    } else {
+      for (const h of x.hits) {
+        const to = h.to[s.choice];
+        if (to === undefined || to === h.m || s.ex.includes(at(h))) continue;
+        if (to === null) lines.push("    手で直す: " + at(h) + " " + h.m + " → " + s.choice);
+        else edit(h, h.m, to);
+      }
+    }
+  }
+  const rest = SUBS.filter(x => !get(x.id).choice).map(x => x.id);
+  if (rest.length) lines.push("未確認: " + rest.join(", "));
+  return lines.join("\n");
+}
+
+function update() {
+  let done = 0;
+  const shown = new Set();
+  for (const x of SUBS) {
+    const tr = $("r" + x.id), ok = !!get(x.id).choice;
+    if (ok) done++;
+    tr.className = ok ? "done" : "";
+    const hide = ($("only").checked && ok) || ($("fix").checked && x.choices[0] === KEEP);
+    tr.style.display = hide ? "none" : "";
+    if (!hide) shown.add(x.item.no);
+  }
+  for (const d of DATA.items) $("h" + d.no).style.display = shown.has(d.no) ? "" : "none";
+  $("count").textContent = "確認 " + done + " / " + SUBS.length;
+  $("out").value = result();
+  try { localStorage.setItem(KEY, JSON.stringify(state)); }
+  catch (e) { $("msg").textContent = "自動保存できません．閉じる前に結果をコピーしてください"; }
+}
+
+$("title").textContent = DATA.title;
+for (const d of DATA.items) {
+  const head = document.createElement("tr");
+  head.className = "item"; head.id = "h" + d.no;
+  head.innerHTML = '<td class="no">' + d.no + '</td><td colspan="3">' + esc(d.title) + "</td>";
+  $("rows").appendChild(head);
+  for (const x of d.subs) {
+    const tr = document.createElement("tr");
+    tr.id = "r" + x.id;
+    $("rows").appendChild(tr);
+  }
+}
+for (const x of SUBS) {
+  render(x);
+  const tr = $("r" + x.id), s = get(x.id);
+  tr.addEventListener("change", e => {
+    const t = e.target;
+    if (t.type === "radio") { s.choice = t.value; render(x); }
+    else if (t.dataset.ex !== undefined) {
+      s.ex = s.ex.filter(k => k !== t.dataset.ex);
+      if (t.checked) s.ex.push(t.dataset.ex);
+      t.parentNode.classList.toggle("ex", t.checked);
+    }
+    update();
+  });
+  tr.addEventListener("input", e => {
+    const t = e.target;
+    if (t.classList.contains("new")) s.val[t.dataset.k] = t.value;
+    else if (t.classList.contains("memo")) s.memo = t.value;
+    else return;
+    update();
+  });
+  tr.addEventListener("click", e => {
+    const b = e.target.closest("button[data-v]");
+    if (!b) return;
+    s.val[b.dataset.k] = b.dataset.v;
+    render(x);
+    update();
+  });
+}
+$("only").addEventListener("change", update);
+$("fix").addEventListener("change", update);
+$("fill").addEventListener("click", () => {
+  const rest = SUBS.filter(x => !get(x.id).choice);
+  if (!rest.length || !confirm("未確認の " + rest.length + " 行を推奨で埋めます")) return;
+  for (const x of rest) { get(x.id).choice = x.choices[0]; render(x); }
+  update();
+});
+$("copy").addEventListener("click", () => {
+  const out = $("out"), msg = $("msg");
+  const fallback = () => { out.select(); msg.textContent = document.execCommand("copy") ? "コピーしました" : "下の欄を手でコピーしてください"; };
+  if (navigator.clipboard) navigator.clipboard.writeText(out.value).then(() => msg.textContent = "コピーしました", fallback);
+  else fallback();
+});
+update();
+</script>
+</body>
+</html>
