@@ -297,6 +297,8 @@ python <skill>/scripts/crop.py <表>.png --box <値の列だけ> --dense 10 --pl
 
 - 帯を 1 つ読むごとに body.tsv に書き足し，**各行の印字の数が地点の数と合うか**を確かめる (`・` も 1 つ)．合わなければ拡大し直す．
   - 地点が 1 つの表では，種名と値の行の高さがそろうか (学名だけの行と和名と値の行の取り違え) を見る．
+- **標徴種・区分種 (識別種) の枠と印も記録する**．見出しには「どの亜群集か」が書かれないことが多く，それを示すのは値を囲む枠だけ．
+  枠の列を `boxes.tsv` に書き，`python <skill>/scripts/check_boxes.py <出力>/transcripts` で検算する．学会誌の書かれ方 (印・注・相手つきの識別種) も含めて [diagnostic-species.md](references/diagnostic-species.md)．
 - 見出しの行 (群集標徴種など) は `kind=group`．階層ごとの続きの行は種名を空にする．
 - 2 段組は左の段を読み切ってから右の段へ．
 - **階層の欄に 2 つあるときは，階層の下線と値の下線を一緒に読む** (値の下線が階層を決める．`transcript-format.md` の body.tsv)．
@@ -908,5 +910,6 @@ python <skill>/scripts/improve.py list <出力>
 |:---|:---|
 | [references/table-structure.md](references/table-structure.md) | 組成表の部品・表頭の項目・被度/群度/常在度/階層の記号・表の下の文章・紙面の型 |
 | [references/transcript-format.md](references/transcript-format.md) | 転記表 (transcripts) の書き方 |
+| [references/diagnostic-species.md](references/diagnostic-species.md) | 標徴種・区分種の見出し・枠・印と，群集・群落名の読み方．`boxes.tsv` の書き方 |
 | [references/csv-spec.md](references/csv-spec.md) | 出力する 2 つの CSV の列と例 |
 | [references/reading-pitfalls.md](references/reading-pitfalls.md) | 読み違いの型と対策 |
