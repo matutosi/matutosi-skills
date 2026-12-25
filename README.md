@@ -214,6 +214,7 @@ Only the Python standard library is required.
 
 組成表を読むスキル `veg-table-to-csv` もあります．
 「この組成表を CSV にして」のように頼むと使われます．手順は [SKILL.md](plugins/vegetation-survey/skills/veg-table-to-csv/SKILL.md) にあります．
+標徴種・区分種の枠や印，群集・群落名の読み方は [diagnostic-species.md](plugins/vegetation-survey/skills/veg-table-to-csv/references/diagnostic-species.md) にあります．
 
 - **読むのは AI，切り出し・変換・検算はスクリプト**です．AI は画像を印字のまま転記表 (TSV) に書き，スクリプトが値を分解して縦持ちの `sites.csv`・`composition.csv` にし，出現種数と照合します．
 - **AI が画像を読むので，トークンの消費が大きい点に注意してください**．ページ内の小さい表で 1 表あたり約 1.4 万トークン，折り込みの大きい表では 1 表で数十万トークンになることがあります ([消費と時間の目安](plugins/vegetation-survey/skills/veg-table-to-csv/SKILL.md#消費と時間の目安))．表が多いときは，まず 1 表だけ読んで消費を確かめ，サブエージェントに数表ずつ渡すと抑えられます．

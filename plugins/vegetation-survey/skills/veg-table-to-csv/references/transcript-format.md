@@ -11,7 +11,7 @@
 
 ```
 <出力>/transcripts/<表>/      ← 表ごとに 1 つ (名前は `Tab.012` のように 0 で 3 桁にそろえる)
-  meta.tsv  header.tsv  body.tsv  once.tsv  notes.tsv
+  meta.tsv  header.tsv  body.tsv  once.tsv  notes.tsv  boxes.tsv (任意)
 ```
 
 どのファイルも UTF-8・タブ区切り・1 行目が見出し．`#` で始まる行は読み飛ばす (メモに使える)．
@@ -99,6 +99,7 @@ sp			Sasa borealis	スズタケ	K1;K2	3・3	1・2	5・4	2・2	3: 下線; 印字�
 
 - `kind` は `group` (見出しの行) か `sp` (種の行)．
 - 見出しが 2 行にわたるとき (`群集標徴種` / `および区分種`) は 1 行につなぐ．
+- 標徴種・区分種の値を囲む枠の列は `boxes.tsv` に，種名に付く印の意味は `note` に書く ([diagnostic-species.md](diagnostic-species.md))．
 - **同じ種の階層ごとの行**は，学名・和名を空にして階層と値だけ書く (上の種を引き継ぐ)．
 - 値の欄は**地点の数だけ必ず埋める** (非出現も `・` と書く)．
   空欄を残すと「書き漏れ」か「非出現」か分からない．
